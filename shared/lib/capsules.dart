@@ -25,6 +25,7 @@ class OrderCapsule {
   String reserver;
   String BGColor;
   final String id;
+  bool isLineSent;
 
   OrderCapsule(
       {this.state = State.unknown,
@@ -36,7 +37,8 @@ class OrderCapsule {
       this.BGColor = "",
       this.url = '',
       this.id = '',
-      this.reserver = ''});
+      this.reserver = '',
+      this.isLineSent = false});
 
   Map<String, dynamic> toJson() {
     return {
@@ -49,6 +51,7 @@ class OrderCapsule {
       'url': url,
       'id': id,
       'reserver': reserver,
+      'isLineSent': isLineSent,
     };
   }
 
@@ -87,6 +90,7 @@ class OrderCapsule {
     this.objectName = shift.eventName;
     this.lastUpdated = DateTime.now();
     this.reserver = shift.reserver;
+    this.isLineSent = false;
   }
 }
 

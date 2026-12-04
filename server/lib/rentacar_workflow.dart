@@ -13,11 +13,10 @@ import 'package:truck_manager/services/user.dart';
 
 class RentACarWorkflow {
   final GmailService _gmail;
-  final LineNotifyService _line;
   final FirestoreService _firestore;
   final SpreadSheetService _spreadsheet;
 
-  RentACarWorkflow(this._gmail, this._line, this._firestore, this._spreadsheet);
+  RentACarWorkflow(this._gmail, this._firestore, this._spreadsheet);
 
   Future<void> run() async {
     print('Rent-a-car workflow started.');
@@ -217,12 +216,6 @@ class RentACarWorkflow {
         }
         
         orders.add(order);
-      }
-      if (orders.isNotEmpty) {
-        print('Sending LINE notifications for ${orders.length} orders.');
-        // await _line.sendOrderNotifications(orders, "レンタカー予約のお知らせ");
-      } else {
-        print('No valid orders to send notifications for.');
       }
 
     } catch (e, stackTrace) {

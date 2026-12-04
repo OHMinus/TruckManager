@@ -18,11 +18,10 @@ class AppService {
   final PdfService _pdf;
   final GDriveService _drive;
   final FirestoreService _firestore;
-  final LineNotifyService _line;
   final GmailService _gmail;
   final SpreadSheetService _spreadsheet;
 
-  AppService(this._pdf, this._drive, this._firestore, this._line, this._gmail,
+  AppService(this._pdf, this._drive, this._firestore, this._gmail,
       this._spreadsheet);
 
   Future<void> runInvoiceSyncWorkflow() async {
@@ -200,7 +199,6 @@ class AppService {
           }
         }
       }
-      await _line.sendOrderNotifications(orders,"振り込み依頼");
       if (await tmp.exists()) {
         await tmp.delete(recursive: true);
         print('Cleaned up temporary directory: ${tmp.path}');
