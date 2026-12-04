@@ -4,7 +4,7 @@ import 'package:truck_manager/services/asset_loader.dart';
 import 'dart:convert';
 
 class FirestoreService {
-  final FirestoreApi _api;
+  final  _api;
   final String _project;
   final String _collection;
 
@@ -96,6 +96,8 @@ Future<void> saveDocument({
         fields[key] = Value(stringValue: data[key]);
       } else if (data[key] is int) {
         fields[key] = Value(integerValue: data[key].toString());
+      } else if (data[key] is bool) {
+        fields[key] = Value(booleanValue: data[key]);
       } // 他のデータ型も必要に応じて追加
     }
     return Document(fields: fields);
@@ -110,6 +112,8 @@ Future<void> saveDocument({
           map[key] = value.stringValue!;
         } else if (value.integerValue != null) {
           map[key] = int.tryParse(value.integerValue!) ?? 0;
+        } else if (value.booleanValue != null) {
+          map[key] = value.booleanValue!;
         } // 他のデータ型も必要に応じて追加
       }
     }

@@ -19,6 +19,7 @@ OrderCapsule _$OrderCapsuleFromJson(Map<String, dynamic> json) => OrderCapsule(
   url: json['url'] as String? ?? '',
   id: json['id'] as String? ?? '',
   reserver: json['reserver'] as String? ?? '',
+  isLineSent: json['isLineSent'] as bool? ?? false,
 );
 
 Map<String, dynamic> _$OrderCapsuleToJson(OrderCapsule instance) =>
@@ -33,6 +34,7 @@ Map<String, dynamic> _$OrderCapsuleToJson(OrderCapsule instance) =>
       'reserver': instance.reserver,
       'BGColor': instance.BGColor,
       'id': instance.id,
+      'isLineSent': instance.isLineSent,
     };
 
 const _$StateEnumMap = {

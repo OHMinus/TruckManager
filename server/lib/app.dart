@@ -1,6 +1,9 @@
+import 'package:googleapis/firestore/v1.dart';
+import 'package:shared/capsules.dart';
 import 'package:truck_manager/services/pdf_service.dart';
 import 'package:truck_manager/services/firestore_service.dart';
 import 'package:truck_manager/services/line.dart';
+import 'package:truck_manager/services/notify.dart';
 import 'package:truck_manager/services/asset_loader.dart';
 import 'package:truck_manager/services/gdrive_service.dart';
 import 'package:truck_manager/services/mail.dart';
@@ -11,8 +14,15 @@ import 'package:truck_manager/rentacar_workflow.dart';
 class App {
   final AppService _appService;
   final RentACarWorkflow _rentACarWorkflow;
+  final FirestoreService _firestore;
+  final LineNotifyService _line;
 
-  App(this._appService, this._rentACarWorkflow);
+  App(
+    this._appService,
+    this._rentACarWorkflow,
+    this._firestore,
+    this._line,
+  );
 
   static Future<App> create() async {
     // 各サービスを非同期で初期化
@@ -27,23 +37,66 @@ class App {
 
     // AppServiceにすべてのサービスを渡して初期化
     final appService =
-        AppService(pdf, drive, firestore, line, gmail, spreadsheet);
+        AppService(pdf, drive, firestore, gmail, spreadsheet);
 
-    final targetUserReserveId = await AssetLoader.readAsset('LINE_TARGET_RESERVE_ID');
-    final lineReserve = await LineNotifyService.create(targetId: targetUserReserveId);
+    final rentACarWorkflow =
+        RentACarWorkflow(gmail, firestore, spreadsheet);
 
-    final rentACarWorkflow = RentACarWorkflow(gmail, lineReserve, firestore, spreadsheet);
-
-    return App(appService, rentACarWorkflow);
+    return App(appService, rentACarWorkflow, firestore, line);
   }
 
   // AppServiceのメソッドを呼び出す
   Future<void> runInvoiceSyncWorkflow() => _appService.runInvoiceSyncWorkflow();
   Future<void> runRentACarWorkflow() => _rentACarWorkflow.run();
+
+  /// Firestore 上の未送信（isLineSent == false）の OrderCapsule をまとめて LINE 送信する
+  Future<void> sendUnsentOrders() async {
+    try {
+      final collectionId = await AssetLoader.readAsset('FIRESTORE_COLLECTION');
+      final filter = Filter(
+        fieldFilter: FieldFilter(
+          field: FieldReference(fieldPath: 'isLineSent'),
+          op: 'EQUAL',
+          value: Value(booleanValue: false),
+        ),
+      );
+
+      final docs = await _firestore.queryDocuments(
+        collectionId: collectionId,
+        filter: filter,
+      );
+
+      if (docs.isEmpty) {
+        print('No unsent orders found for LINE notification.');
+        return;
+      }
+
+      final unsentOrders = docs
+          .map((doc) => OrderCapsule.fromJson(doc))
+          .where((order) => !order.isLineSent)
+          .toList();
+      final sentOrders = await _line.SendUnsentOrders(unsentOrders);
+
+      for (final sentOrder in sentOrders) {
+        if (sentOrder.id.isNotEmpty) {
+          await _firestore.saveDocument(
+            collectionId: collectionId,
+            docId: sentOrder.id,
+            data: {'isLineSent': true},
+          );
+        }
+      }
+    } catch (e, stackTrace) {
+      print('Error in sendUnsentOrders: $e');
+      print(stackTrace);
+      await GASNotifyService.notifyErrorToGas('Error in sendUnsentOrders: $e');
+    }
+  }
 }
 
 Future<void> main() async {
   final app = await App.create();
   //await app.runInvoiceSyncWorkflow();
   await app.runRentACarWorkflow();
+  await app.sendUnsentOrders();
 }

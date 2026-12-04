@@ -49,4 +49,22 @@ class FirestoreService {
       return null;
     });
   }
+
+  // 新規ドキュメントとしてデータを追加する（ID自動生成）
+  Future<void> addOrder(Map<String, dynamic> orderData,String collectionName) async {
+    try {
+      await _firestore.collection(collectionName).add(orderData);
+    } catch (e) {
+      print('Firestore AddOrder Error: $e');
+    }
+  }
+
+  // 指定したIDのドキュメントを作成または上書きする
+  Future<void> setOrder(String id, Map<String, dynamic> orderData,String collectionName) async {
+    try {
+      await _firestore.collection(collectionName).doc(id).set(orderData);
+    } catch (e) {
+      print('Firestore SetOrder Error: $e');
+    }
+  }
 }

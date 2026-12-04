@@ -64,4 +64,27 @@ void main() {
       expect(deserializedInvoice.invoiceImgPath, originalInvoice.invoiceImgPath);
     });
   });
+
+  group('OrderCapsule isLineSent', () {
+    test('defaults isLineSent to false', () {
+      final order = OrderCapsule(id: 'order-1');
+      expect(order.isLineSent, isFalse);
+      expect(order.toJson()['isLineSent'], isFalse);
+    });
+
+    test('fromJson reads isLineSent and defaults missing value to false', () {
+      final sentOrder = OrderCapsule.fromJson({
+        'id': 'order-2',
+        'state': 'unpaid',
+        'isLineSent': true,
+      });
+      expect(sentOrder.isLineSent, isTrue);
+
+      final legacyOrder = OrderCapsule.fromJson({
+        'id': 'order-3',
+        'state': 'reserved',
+      });
+      expect(legacyOrder.isLineSent, isFalse);
+    });
+  });
 }

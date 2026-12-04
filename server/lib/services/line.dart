@@ -6,18 +6,61 @@ import 'package:truck_manager/services/asset_loader.dart';
 import 'package:truck_manager/services/notify.dart';
 
 class LineNotifyService {
+  /// State ごとに送信先 LINE ターゲットIDの環境変数キーを対応付けるディクショナリー
+  static const Map<State, String> stateTargetEnvKeys = {
+    State.reserved: 'LINE_TARGET_RESERVE_ID',
+    State.outset: 'LINE_TARGET_USER_ID',
+    State.unpaid: 'LINE_TARGET_USER_ID',
+    State.paid: 'LINE_TARGET_USER_ID',
+  };
+
+  /// State ごとのデフォルト altText ディクショナリー
+  static const Map<State, String> defaultAltTexts = {
+    State.reserved: 'レンタカー予約のお知らせ',
+    State.outset: '出発のお知らせ',
+    State.unpaid: '振り込み依頼',
+    State.paid: 'お支払い完了のお知らせ',
+  };
+
   final String channelAccessToken;
-  final String targetUserId;
+  final Map<State, String> stateTargetMap;
 
-  LineNotifyService._(this.channelAccessToken, this.targetUserId);
+  LineNotifyService._(
+    this.channelAccessToken,{
+    Map<State, String>? stateTargetMap,
+  }) : stateTargetMap = stateTargetMap ?? {};
 
-  static Future<LineNotifyService> create({String targetId = ''}) async {
+  static Future<LineNotifyService> create({
+    Map<State, String>? stateTargetMap,
+  }) async {
     final String channelAccessTokenTmp =
         await AssetLoader.readAsset('LINE_NOTIFY_TOKEN');
-    final String targetUserIdTmp = targetId ?? 
-        await AssetLoader.readAsset('LINE_TARGET_USER_ID');
+    final String targetUserIdDefault = await AssetLoader.readAsset('LINE_TARGET_USER_ID');
 
-    return LineNotifyService._(channelAccessTokenTmp, targetUserIdTmp);
+    final Map<State, String> resolvedTargets = Map.of(stateTargetMap ?? {});
+    if (stateTargetMap == null) {
+      for (final entry in stateTargetEnvKeys.entries) {
+        try {
+          resolvedTargets[entry.key] = await AssetLoader.readAsset(entry.value);
+        } catch (_) {
+          resolvedTargets[entry.key] = targetUserIdDefault;
+        }
+      }
+    }
+
+    return LineNotifyService._(
+      channelAccessTokenTmp,
+      stateTargetMap: resolvedTargets,
+    );
+  }
+
+  /// capsule の State に応じた送信先 LINE ターゲットIDを返す
+  String getTargetIdForState(State state) {
+    final mapped = stateTargetMap[state];
+    if (mapped != null && mapped.isNotEmpty) {
+      return mapped;
+    }
+    return stateTargetMap[State.unpaid] ?? '';
   }
 
   /// 値が空またはnullの場合に半角スペースを返すヘルパー関数
@@ -71,10 +114,19 @@ class LineNotifyService {
     }
   }
 
+
   /// OrderCapsuleのリストを受け取って、LINEへカルーセル形式で送信する
-  Future<String> sendOrderNotifications(List<OrderCapsule> orders,String altText) async {
-    if (targetUserId.isEmpty) {
+  Future<String> sendOrderNotifications(
+    List<OrderCapsule> orders,
+    String altText, {
+    String? to,
+  }) async {
+    final destinationId = (to != null && to.isNotEmpty) ? to : getTargetIdForState(orders.first.state);
+    if (destinationId.isEmpty) {
       throw Exception('LINEのターゲットユーザーIDが設定されていません。');
+    }
+    if (orders.isEmpty) {
+      return '';
     }
 
     try {
@@ -92,12 +144,12 @@ class LineNotifyService {
 
         order.lastUpdated ??= DateTime.now();
 
+        String displayDate = order.date;
         try {
           DateTime created = DateTime.parse(order.date);
-          order.date = "${created.month} / ${created.day}";
+          displayDate = "${created.month} / ${created.day}";
         } catch (e, stackTrace) {
           print(e);
-          GASNotifyService.notifyErrorToGas("faital error : $e \n $stackTrace");
         }
 
         // OrderCapsule のプロパティを使って、テンプレートの {{変数}} を置換
@@ -106,7 +158,7 @@ class LineNotifyService {
             replaced.replaceAll('{{State}}', _safeValue(StateJp[order.state]));
         replaced =
             replaced.replaceAll('{{percentage}}', _safeValue(order.percentage));
-        replaced = replaced.replaceAll('{{date}}', _safeValue(order.date));
+        replaced = replaced.replaceAll('{{date}}', _safeValue(displayDate));
         replaced = replaced.replaceAll('{{price}}', _safeValue(order.price));
         replaced =
             replaced.replaceAll('{{Object}}', _safeValue(order.objectName));
@@ -125,11 +177,11 @@ class LineNotifyService {
         Map<String, dynamic> bubble = jsonDecode(replaced) as Map<String, dynamic>;
 
         // URLが不正（null、空文字、または空白のみ）か判定
-        if (order.url == null || order.url!.trim().isEmpty) {
+        if (order.url.trim().isEmpty) {
           // テンプレートの "body" -> "contents" リストを取得
           List<dynamic> bodyContents = bubble['body']['contents'];
           
-          // ボタン要素と、その直前にあssssssるセパレーター（区切り線）を削除する
+          // ボタン要素と、その直前にあるセパレーター（区切り線）を削除する
           bodyContents.removeWhere((item) => 
             item['type'] == 'button' || item['type'] == 'separator'
           );
@@ -138,19 +190,89 @@ class LineNotifyService {
         return bubble;
       }).toList();
 
-      return await sendFlexMessage(
-        to: targetUserId,
+      final statusCode = await sendFlexMessage(
+        to: destinationId,
         altText: altText,
         contents: {
           "type": "carousel",
           "contents": carouselContents
         },
       );
+
+      if (statusCode == '200') {
+        for (final order in orders) {
+          order.isLineSent = true;
+        }
+      }
+
+      return statusCode;
     } catch (e, stackTrace) {
       print('LINEサービス内でエラーが発生しました: $e');
       await GASNotifyService.notifyErrorToGas(
           "Faital Error in AppService: \n $e \n Stack: $stackTrace");
       return "";
     }
+  }
+
+  /// 未送信の OrderCapsule を State に応じた送信先ごとにまとめて LINE 送信し、
+  /// 送信成功した OrderCapsule の isLineSent を true に更新して返す
+  Future<List<OrderCapsule>> SendUnsentOrders(
+    List<OrderCapsule> orders, {
+    Map<State, String>? altTexts,
+  }) async {
+    final unsentOrders = orders.where((order) => !order.isLineSent).toList();
+    if (unsentOrders.isEmpty) {
+      return [];
+    }
+
+    // State の送信先ディクショナリーを使ってターゲットIDごとにグルーピング
+    final Map<String, List<OrderCapsule>> groupedByTarget = {};
+    for (final order in unsentOrders) {
+      final targetId = getTargetIdForState(order.state);
+      if (targetId.isEmpty) {
+        print('Warning: State ${order.state} に対応する LINE ターゲットIDが設定されていません。');
+        continue;
+      }
+      if (!groupedByTarget.containsKey(targetId) || groupedByTarget[targetId] == null) {
+        groupedByTarget[targetId] = [];
+      }
+      groupedByTarget[targetId]!.add(order);
+    }
+
+    final List<OrderCapsule> sentOrders = [];
+    const int maxCarouselSize = 12;
+
+    for (final entry in groupedByTarget.entries) {
+      final targetId = entry.key;
+      final groupOrders = entry.value;
+
+      for (var i = 0; i < groupOrders.length; i += maxCarouselSize) {
+        final chunk = groupOrders.sublist(
+          i,
+          (i + maxCarouselSize < groupOrders.length)
+              ? i + maxCarouselSize
+              : groupOrders.length,
+        );
+        final primaryState = chunk.first.state;
+        final altText = altTexts?[primaryState] ??
+            defaultAltTexts[primaryState] ??
+            'お知らせ';
+
+        final statusCode = await sendOrderNotifications(
+          chunk,
+          altText,
+          to: targetId,
+        );
+
+        if (statusCode == '200') {
+          for (final order in chunk) {
+            order.isLineSent = true;
+          }
+          sentOrders.addAll(chunk);
+        }
+      }
+    }
+
+    return sentOrders;
   }
 }
