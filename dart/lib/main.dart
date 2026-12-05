@@ -3,6 +3,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:go_router/go_router.dart';
 import 'pages/calendar_page.dart';
 import 'pages/detail_page.dart';
+import 'pages/invoice_uploader.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 
@@ -51,6 +52,14 @@ final GoRouter _router = GoRouter(
           path: 'order/:id',
           builder: (BuildContext context, GoRouterState state) {
             return DetailPage(id: state.pathParameters['id']!);
+          },
+        ),
+        GoRoute(
+          path: 'upload',
+          builder: (BuildContext context, GoRouterState state) {
+            return InvoiceUploaderPage(
+              initialOrderId: state.uri.queryParameters['orderId'],
+            );
           },
         ),
       ],

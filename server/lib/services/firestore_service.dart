@@ -44,7 +44,7 @@ Future<void> saveDocument({
       await _api.projects.databases.documents.patch(
         document,
         '$parent/$documentPath',
-        updateMask_fieldPaths: data.keys.toList(),
+        updateMask_fieldPaths: document.fields?.keys.toList(),
       );
     } catch (e) {
       // 404エラー（見つからない）の場合は新規作成 (createDocument) を実行する
@@ -98,6 +98,18 @@ Future<void> saveDocument({
         fields[key] = Value(integerValue: data[key].toString());
       } else if (data[key] is bool) {
         fields[key] = Value(booleanValue: data[key]);
+      } else if (data[key] is List) {
+        final values = <Value>[];
+        for (final item in (data[key] as List)) {
+          if (item is String) {
+            values.add(Value(stringValue: item));
+          } else if (item is int) {
+            values.add(Value(integerValue: item.toString()));
+          } else if (item is bool) {
+            values.add(Value(booleanValue: item));
+          }
+        }
+        fields[key] = Value(arrayValue: ArrayValue(values: values));
       } // 他のデータ型も必要に応じて追加
     }
     return Document(fields: fields);
@@ -114,6 +126,18 @@ Future<void> saveDocument({
           map[key] = int.tryParse(value.integerValue!) ?? 0;
         } else if (value.booleanValue != null) {
           map[key] = value.booleanValue!;
+        } else if (value.arrayValue != null) {
+          final list = <dynamic>[];
+          for (final item in value.arrayValue!.values ?? const <Value>[]) {
+            if (item.stringValue != null) {
+              list.add(item.stringValue!);
+            } else if (item.integerValue != null) {
+              list.add(int.tryParse(item.integerValue!) ?? 0);
+            } else if (item.booleanValue != null) {
+              list.add(item.booleanValue!);
+            }
+          }
+          map[key] = list;
         } // 他のデータ型も必要に応じて追加
       }
     }

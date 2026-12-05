@@ -70,6 +70,11 @@ class _CalendarPageState extends State<CalendarPage> {
         title: const Text('Order Calendar'),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
       ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => context.push('/upload'),
+        icon: const Icon(Icons.receipt_long),
+        label: const Text('請求書アップロード'),
+      ),
       body: Column(
         children: [
           TableCalendar<model.OrderCapsule>(
@@ -112,8 +117,18 @@ class _CalendarPageState extends State<CalendarPage> {
                       return Card(
                         margin: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 4.0),
                         child: ListTile(
+                          leading: Icon(
+                            order.isInvoice
+                                ? Icons.receipt_long
+                                : Icons.local_shipping,
+                            color: order.isInvoice
+                                ? Colors.teal
+                                : Theme.of(context).colorScheme.primary,
+                          ),
                           title: Text(order.objectName.isNotEmpty ? order.objectName : 'Unknown Event'),
-                          subtitle: Text('Price: ${order.price} | State: ${order.state.name}'),
+                          subtitle: Text(
+                            '${order.isInvoice ? "請求書" : "トラック予約"} | Price: ${order.price} | State: ${model.StateJp[order.state] ?? order.state.name}',
+                          ),
                           onTap: () {
                             context.go('/order/${order.id}');
                           },

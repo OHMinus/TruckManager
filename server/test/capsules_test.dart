@@ -87,4 +87,58 @@ void main() {
       expect(legacyOrder.isLineSent, isFalse);
     });
   });
+
+  group('OrderCapsule & InvoiceCapsule cross-reference fields', () {
+    test('OrderCapsule defaults and helpers work as expected', () {
+      final truckOrder = OrderCapsule(id: 'truck-1');
+      expect(truckOrder.parentOrderId, '');
+      expect(truckOrder.relatedInvoiceIds, isEmpty);
+      expect(truckOrder.capsuleType, 'truck');
+      expect(truckOrder.isTruckReservation, isTrue);
+      expect(truckOrder.isInvoice, isFalse);
+
+      // relatedInvoiceIds should be mutable even with default initialization
+      truckOrder.relatedInvoiceIds.add('inv-1');
+      expect(truckOrder.relatedInvoiceIds, ['inv-1']);
+    });
+
+    test('OrderCapsule fromJson & toJson round-trip cross-reference fields', () {
+      final invoiceOrder = OrderCapsule.fromJson({
+        'id': 'inv-1',
+        'state': 'unpaid',
+        'parentOrderId': 'truck-1',
+        'relatedInvoiceIds': <String>[],
+        'capsuleType': 'invoice',
+      });
+
+      expect(invoiceOrder.isInvoice, isTrue);
+      expect(invoiceOrder.isTruckReservation, isFalse);
+      expect(invoiceOrder.parentOrderId, 'truck-1');
+      expect(invoiceOrder.toJson()['capsuleType'], 'invoice');
+      expect(invoiceOrder.toJson()['parentOrderId'], 'truck-1');
+
+      final truckOrder = OrderCapsule.fromJson({
+        'id': 'truck-1',
+        'state': 'reserved',
+        'relatedInvoiceIds': ['inv-1', 'inv-2'],
+      });
+      expect(truckOrder.isTruckReservation, isTrue);
+      expect(truckOrder.relatedInvoiceIds, ['inv-1', 'inv-2']);
+      expect(truckOrder.toJson()['relatedInvoiceIds'], ['inv-1', 'inv-2']);
+    });
+
+    test('InvoiceCapsule relatedOrderId serializes and deserializes', () {
+      final invoice = InvoiceCapsule(
+        myCompany: 'テスト株式会社',
+        invoiceDate: '2026-12-04',
+        totalAmount: 15000,
+        relatedOrderId: 'truck-1',
+      );
+      final json = invoice.toJson();
+      expect(json['relatedOrderId'], 'truck-1');
+
+      final restored = InvoiceCapsule.fromJson(json);
+      expect(restored.relatedOrderId, 'truck-1');
+    });
+  });
 }

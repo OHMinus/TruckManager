@@ -2,20 +2,84 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared/capsules.dart';
 import 'package:firebase_core/firebase_core.dart';
 
+class OrderRecord {
+  final String id;
+  final OrderCapsule capsule;
+  final Map<String, dynamic> raw;
+
+  const OrderRecord({
+    required this.id,
+    required this.capsule,
+    required this.raw,
+  });
+}
+
+class TruckOrderCandidate {
+  final OrderRecord record;
+  final int dayDiff;
+  final bool isWithinRentalPeriod;
+
+  const TruckOrderCandidate({
+    required this.record,
+    required this.dayDiff,
+    this.isWithinRentalPeriod = false,
+  });
+}
+
 class FirestoreService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instanceFor(
     app: Firebase.app(),
     databaseId: 'truck',
   );
 
+  Map<String, dynamic> _normalizeDocData(
+      String docId, Map<String, dynamic> raw) {
+    final data = Map<String, dynamic>.from(raw);
+    if (!data.containsKey('id') || (data['id']?.toString().isEmpty ?? true)) {
+      data['id'] = docId;
+    }
+    if (data['lastUpdated'] is Timestamp) {
+      data['lastUpdated'] =
+          (data['lastUpdated'] as Timestamp).toDate().toIso8601String();
+    }
+    return data;
+  }
+
+  /// YYYY-MM-DD / yyyy/MM/dd / YYYY年M月D日 などを UTC の日付（時刻切り捨て）としてパースする
+  static DateTime? parseFlexibleDate(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+
+    final iso = DateTime.tryParse(trimmed);
+    if (iso != null) {
+      return DateTime.utc(iso.year, iso.month, iso.day);
+    }
+
+    final match =
+        RegExp(r'(\d{4})[年/\-.](\d{1,2})[月/\-.](\d{1,2})').firstMatch(trimmed);
+    if (match != null) {
+      final year = int.tryParse(match.group(1)!);
+      final month = int.tryParse(match.group(2)!);
+      final day = int.tryParse(match.group(3)!);
+      if (year != null &&
+          month != null &&
+          day != null &&
+          month >= 1 &&
+          month <= 12 &&
+          day >= 1 &&
+          day <= 31) {
+        return DateTime.utc(year, month, day);
+      }
+    }
+    return null;
+  }
+
   Stream<List<OrderCapsule>> getOrdersStream() {
     try {
       return _firestore.collection('orders').snapshots().map((snapshot) {
         return snapshot.docs.map((doc) {
-          final data = doc.data();
-          if (!data.containsKey('id')) {
-            data['id'] = doc.id;
-          }
+          final data = _normalizeDocData(doc.id, doc.data());
           return OrderCapsule.fromJson(data);
         }).toList();
       });
@@ -25,15 +89,11 @@ class FirestoreService {
     }
   }
 
-  Future<Map<String,dynamic>?> getOrderById(String id) async {
+  Future<Map<String, dynamic>?> getOrderById(String id) async {
     try {
       final doc = await _firestore.collection('orders').doc(id).get();
       if (doc.exists && doc.data() != null) {
-        final data = doc.data()!;
-        if (!data.containsKey('id')) {
-          data['id'] = doc.id;
-        }
-        return data;
+        return _normalizeDocData(doc.id, doc.data()!);
       }
     } catch (e, stackTrace) {
       print('🔥 Firestore GetOrder Error: $e');
@@ -48,6 +108,274 @@ class FirestoreService {
       }
       return null;
     });
+  }
+
+  Future<OrderRecord?> getOrderRecordById(String id) async {
+    final raw = await getOrderById(id);
+    if (raw == null) return null;
+    return OrderRecord(
+      id: raw['id']?.toString() ?? id,
+      capsule: OrderCapsule.fromJson(raw),
+      raw: raw,
+    );
+  }
+
+  /// トラック予約カプセル（capsuleType != 'invoice'）を日付降順で取得する
+  Future<List<OrderRecord>> getTruckOrders() async {
+    try {
+      final snapshot = await _firestore.collection('orders').get();
+      final records = snapshot.docs
+          .map((doc) {
+            final data = _normalizeDocData(doc.id, doc.data());
+            return OrderRecord(
+              id: doc.id,
+              capsule: OrderCapsule.fromJson(data),
+              raw: data,
+            );
+          })
+          .where((record) => record.capsule.isTruckReservation)
+          .toList();
+
+      records.sort((a, b) {
+        final dateA = parseFlexibleDate(a.capsule.date);
+        final dateB = parseFlexibleDate(b.capsule.date);
+        if (dateA == null && dateB == null) return 0;
+        if (dateA == null) return 1;
+        if (dateB == null) return -1;
+        return dateB.compareTo(dateA);
+      });
+      return records;
+    } catch (e) {
+      print('🔥 Firestore GetTruckOrders Error: $e');
+      return [];
+    }
+  }
+
+  /// 請求書の日時から関連するトラック予約候補を近い順に推測する
+  List<TruckOrderCandidate> findCandidateTruckOrders(
+    DateTime targetDate,
+    List<OrderRecord> truckOrders, {
+    int maxDayDiff = 7,
+  }) {
+    final normalizedTarget =
+        DateTime.utc(targetDate.year, targetDate.month, targetDate.day);
+    final candidates = <TruckOrderCandidate>[];
+
+    for (final record in truckOrders) {
+      final departure =
+          parseFlexibleDate(record.raw['departureDate']?.toString());
+      final returnDate =
+          parseFlexibleDate(record.raw['returnDate']?.toString());
+      final mainDate = parseFlexibleDate(record.capsule.date);
+
+      bool withinPeriod = false;
+      int? bestDiff;
+
+      if (departure != null && returnDate != null) {
+        final start =
+            departure.isBefore(returnDate) ? departure : returnDate;
+        final end = departure.isBefore(returnDate) ? returnDate : departure;
+        if (!normalizedTarget.isBefore(start) &&
+            !normalizedTarget.isAfter(end)) {
+          withinPeriod = true;
+          bestDiff = 0;
+        }
+      }
+
+      if (bestDiff == null) {
+        final dates = <DateTime>[
+          if (mainDate != null) mainDate,
+          if (departure != null) departure,
+          if (returnDate != null) returnDate,
+        ];
+        for (final d in dates) {
+          final diff = normalizedTarget.difference(d).inDays.abs();
+          if (bestDiff == null || diff < bestDiff) {
+            bestDiff = diff;
+          }
+        }
+      }
+
+      if (bestDiff != null && bestDiff <= maxDayDiff) {
+        candidates.add(TruckOrderCandidate(
+          record: record,
+          dayDiff: bestDiff,
+          isWithinRentalPeriod: withinPeriod,
+        ));
+      }
+    }
+
+    candidates.sort((a, b) {
+      final diffCompare = a.dayDiff.compareTo(b.dayDiff);
+      if (diffCompare != 0) return diffCompare;
+      if (a.isWithinRentalPeriod != b.isWithinRentalPeriod) {
+        return a.isWithinRentalPeriod ? -1 : 1;
+      }
+      final dateA = parseFlexibleDate(a.record.capsule.date);
+      final dateB = parseFlexibleDate(b.record.capsule.date);
+      if (dateA == null && dateB == null) return 0;
+      if (dateA == null) return 1;
+      if (dateB == null) return -1;
+      return dateB.compareTo(dateA);
+    });
+
+    return candidates;
+  }
+
+  /// 請求書カプセルを保存し、親トラック予約がある場合は双方向に連携する
+  Future<String> saveInvoiceAndLinkToOrder({
+    required InvoiceCapsule invoice,
+    required OrderCapsule order,
+    String? parentOrderId,
+    String? invoiceImageBase64,
+    String? imageUrl,
+  }) async {
+    final newDocRef = _firestore.collection('orders').doc();
+    final newId = newDocRef.id;
+    final effectiveParentId = (parentOrderId ?? '').trim();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    final data = <String, dynamic>{
+      'id': newId,
+      'state': order.state.name,
+      'percentage': order.percentage.isNotEmpty
+          ? order.percentage
+          : '${order.getPercentageValue()}%',
+      'date': order.date.isNotEmpty ? order.date : invoice.invoiceDate,
+      'price':
+          order.price.isNotEmpty ? order.price : invoice.totalAmount.toString(),
+      'objectName': order.objectName,
+      'lastUpdated': (order.lastUpdated ?? DateTime.now()).toUtc().toIso8601String(),
+      'createdAt': nowIso,
+      'url': order.url,
+      'reserver': order.reserver,
+      'BGColor': order.BGColor,
+      'isLineSent': order.isLineSent,
+      'parentOrderId': effectiveParentId,
+      'relatedInvoiceIds': <String>[],
+      'capsuleType': 'invoice',
+      'clientName': invoice.clientName,
+      'myCompany': invoice.myCompany,
+      'invoiceDate': invoice.invoiceDate,
+      'totalAmount': invoice.totalAmount,
+      'invoiceNumber': invoice.invoiceNumber,
+      'invoiceImgPath': invoice.invoiceImgPath,
+      'relatedOrderId': effectiveParentId,
+      if (invoiceImageBase64 != null && invoiceImageBase64.isNotEmpty)
+        'invoiceImageBase64': invoiceImageBase64,
+      if (imageUrl != null && imageUrl.isNotEmpty) 'imageUrl': imageUrl,
+    };
+
+    final batch = _firestore.batch();
+    batch.set(newDocRef, data);
+
+    if (effectiveParentId.isNotEmpty) {
+      final parentRef = _firestore.collection('orders').doc(effectiveParentId);
+      batch.set(
+        parentRef,
+        {
+          'relatedInvoiceIds': FieldValue.arrayUnion([newId]),
+        },
+        SetOptions(merge: true),
+      );
+    }
+
+    await batch.commit();
+    return newId;
+  }
+
+  /// 既存の請求書カプセルの連携先トラック予約を変更・設定・解除する
+  Future<void> linkInvoiceToTruckOrder({
+    required String invoiceId,
+    required String newParentOrderId,
+    String previousParentOrderId = '',
+  }) async {
+    final trimmedNew = newParentOrderId.trim();
+    final trimmedPrev = previousParentOrderId.trim();
+
+    final batch = _firestore.batch();
+
+    if (trimmedPrev.isNotEmpty && trimmedPrev != trimmedNew) {
+      final prevRef = _firestore.collection('orders').doc(trimmedPrev);
+      final prevSnap = await prevRef.get();
+      if (prevSnap.exists) {
+        batch.update(prevRef, {
+          'relatedInvoiceIds': FieldValue.arrayRemove([invoiceId]),
+        });
+      }
+    }
+
+    final invoiceRef = _firestore.collection('orders').doc(invoiceId);
+    batch.set(
+      invoiceRef,
+      {
+        'parentOrderId': trimmedNew,
+        'relatedOrderId': trimmedNew,
+      },
+      SetOptions(merge: true),
+    );
+
+    if (trimmedNew.isNotEmpty) {
+      final newRef = _firestore.collection('orders').doc(trimmedNew);
+      batch.set(
+        newRef,
+        {
+          'relatedInvoiceIds': FieldValue.arrayUnion([invoiceId]),
+        },
+        SetOptions(merge: true),
+      );
+    }
+
+    await batch.commit();
+  }
+
+  /// トラック予約に紐づくすべての請求書カプセルを取得する（relatedInvoiceIds と parentOrderId クエリを統合）
+  Future<List<OrderRecord>> getRelatedInvoicesForOrder(
+    String truckOrderId,
+    List<String> relatedInvoiceIds,
+  ) async {
+    final Map<String, OrderRecord> byId = {};
+
+    try {
+      final querySnap = await _firestore
+          .collection('orders')
+          .where('parentOrderId', isEqualTo: truckOrderId)
+          .get();
+      for (final doc in querySnap.docs) {
+        if (doc.id == truckOrderId) continue;
+        final data = _normalizeDocData(doc.id, doc.data());
+        byId[doc.id] = OrderRecord(
+          id: doc.id,
+          capsule: OrderCapsule.fromJson(data),
+          raw: data,
+        );
+      }
+    } catch (e) {
+      print('🔥 Firestore Query Related Invoices Error: $e');
+    }
+
+    for (final invoiceId in relatedInvoiceIds) {
+      if (invoiceId.isEmpty ||
+          invoiceId == truckOrderId ||
+          byId.containsKey(invoiceId)) {
+        continue;
+      }
+      final record = await getOrderRecordById(invoiceId);
+      if (record != null) {
+        byId[record.id] = record;
+      }
+    }
+
+    final results = byId.values.toList();
+    results.sort((a, b) {
+      final dateA = parseFlexibleDate(a.capsule.date);
+      final dateB = parseFlexibleDate(b.capsule.date);
+      if (dateA == null && dateB == null) return 0;
+      if (dateA == null) return 1;
+      if (dateB == null) return -1;
+      return dateB.compareTo(dateA);
+    });
+    return results;
   }
 
   // 新規ドキュメントとしてデータを追加する（ID自動生成）

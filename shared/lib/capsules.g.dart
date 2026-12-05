@@ -21,6 +21,11 @@ OrderCapsule _$OrderCapsuleFromJson(Map<String, dynamic> json) => OrderCapsule(
       id: json['id'] as String? ?? '',
       reserver: json['reserver'] as String? ?? '',
       isLineSent: json['isLineSent'] as bool? ?? false,
+      parentOrderId: json['parentOrderId'] as String? ?? '',
+      relatedInvoiceIds: (json['relatedInvoiceIds'] as List<dynamic>?)
+          ?.map((e) => e.toString())
+          .toList(),
+      capsuleType: json['capsuleType'] as String? ?? 'truck',
     );
 
 Map<String, dynamic> _$OrderCapsuleToJson(OrderCapsule instance) =>
@@ -36,6 +41,9 @@ Map<String, dynamic> _$OrderCapsuleToJson(OrderCapsule instance) =>
       'BGColor': instance.BGColor,
       'id': instance.id,
       'isLineSent': instance.isLineSent,
+      'parentOrderId': instance.parentOrderId,
+      'relatedInvoiceIds': instance.relatedInvoiceIds,
+      'capsuleType': instance.capsuleType,
     };
 
 const _$StateEnumMap = {
@@ -54,6 +62,7 @@ InvoiceCapsule _$InvoiceCapsuleFromJson(Map<String, dynamic> json) =>
       totalAmount: (json['totalAmount'] as num?)?.toInt() ?? 0,
       invoiceNumber: json['invoiceNumber'] as String? ?? '',
       invoiceImgPath: json['invoiceImgPath'] as String? ?? '',
+      relatedOrderId: json['relatedOrderId'] as String? ?? '',
     );
 
 Map<String, dynamic> _$InvoiceCapsuleToJson(InvoiceCapsule instance) =>
@@ -64,6 +73,7 @@ Map<String, dynamic> _$InvoiceCapsuleToJson(InvoiceCapsule instance) =>
       'totalAmount': instance.totalAmount,
       'invoiceNumber': instance.invoiceNumber,
       'invoiceImgPath': instance.invoiceImgPath,
+      'relatedOrderId': instance.relatedOrderId,
     };
 
 ShiftCapsule _$ShiftCapsuleFromJson(Map<String, dynamic> json) => ShiftCapsule(

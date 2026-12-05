@@ -26,6 +26,9 @@ class OrderCapsule {
   String BGColor;
   final String id;
   bool isLineSent;
+  String parentOrderId;
+  List<String> relatedInvoiceIds;
+  String capsuleType;
 
   OrderCapsule(
       {this.state = State.unknown,
@@ -38,7 +41,14 @@ class OrderCapsule {
       this.url = '',
       this.id = '',
       this.reserver = '',
-      this.isLineSent = false});
+      this.isLineSent = false,
+      this.parentOrderId = '',
+      List<String>? relatedInvoiceIds,
+      this.capsuleType = 'truck'})
+      : relatedInvoiceIds = List<String>.from(relatedInvoiceIds ?? const []);
+
+  bool get isInvoice => capsuleType == 'invoice';
+  bool get isTruckReservation => !isInvoice;
 
   Map<String, dynamic> toJson() {
     return {
@@ -52,6 +62,9 @@ class OrderCapsule {
       'id': id,
       'reserver': reserver,
       'isLineSent': isLineSent,
+      'parentOrderId': parentOrderId,
+      'relatedInvoiceIds': relatedInvoiceIds,
+      'capsuleType': capsuleType,
     };
   }
 
@@ -86,6 +99,7 @@ class InvoiceCapsule {
   int totalAmount;
   String invoiceNumber;
   String invoiceImgPath;
+  String relatedOrderId;
 
   InvoiceCapsule({
     this.clientName = '',
@@ -94,6 +108,7 @@ class InvoiceCapsule {
     this.totalAmount = 0,
     this.invoiceNumber = '',
     this.invoiceImgPath = '',
+    this.relatedOrderId = '',
   });
 
   /// 抽出結果が無効（例：金額が0）かどうかを判定する
