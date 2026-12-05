@@ -739,6 +739,28 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
                     width: 18,
                     height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                else
+                  TextButton.icon(
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            final dateParam = Uri.encodeComponent(
+                                _dateController.text.trim());
+                            final newId = await context
+                                .push<String>('/truck-new?date=$dateParam');
+                            if (newId != null &&
+                                newId.isNotEmpty &&
+                                mounted) {
+                              await _loadTruckOrders();
+                              if (!mounted) return;
+                              setState(() {
+                                _selectedTruckOrderId = newId;
+                              });
+                            }
+                          },
+                    icon: const Icon(Icons.add_circle_outline, size: 18),
+                    label: const Text('予約を手動追加'),
                   ),
               ],
             ),

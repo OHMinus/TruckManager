@@ -277,6 +277,12 @@ class _DetailPageState extends State<DetailPage> {
                 ),
               ),
               actions: [
+                TextButton.icon(
+                  onPressed: () =>
+                      Navigator.of(dialogContext).pop('__CREATE_NEW__'),
+                  icon: const Icon(Icons.add_circle_outline, size: 18),
+                  label: const Text('新規予約を追加'),
+                ),
                 TextButton(
                   onPressed: () => Navigator.of(dialogContext).pop(),
                   child: const Text('キャンセル'),
@@ -293,19 +299,28 @@ class _DetailPageState extends State<DetailPage> {
       },
     );
 
-    if (selectedId == null || selectedId == currentParentId) return;
+    String? targetParentId = selectedId;
+    if (targetParentId == '__CREATE_NEW__') {
+      final dateParam = Uri.encodeComponent(invoiceOrder.date);
+      final newTruckId =
+          await context.push<String>('/truck-new?date=$dateParam');
+      if (newTruckId == null || newTruckId.isEmpty || !mounted) return;
+      targetParentId = newTruckId;
+    }
+
+    if (targetParentId == null || targetParentId == currentParentId) return;
 
     try {
       await _firestoreService.linkInvoiceToTruckOrder(
         invoiceId: invoiceOrder.id.isNotEmpty ? invoiceOrder.id : widget.id,
-        newParentOrderId: selectedId,
+        newParentOrderId: targetParentId,
         previousParentOrderId: currentParentId,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            selectedId.isEmpty ? 'トラック予約との連携を解除しました。' : 'トラック予約との連携を更新しました。',
+            targetParentId.isEmpty ? 'トラック予約との連携を解除しました。' : 'トラック予約との連携を更新しました。',
           ),
           backgroundColor: Colors.green,
         ),
@@ -341,6 +356,22 @@ class _DetailPageState extends State<DetailPage> {
             backgroundColor: Theme.of(context).colorScheme.inversePrimary,
             elevation: 0,
             actions: [
+              if (snapshot.hasData && !isInvoice)
+                IconButton(
+                  onPressed: () async {
+                    final targetOrderId =
+                        snapshot.data!.capsule.id.isNotEmpty
+                            ? snapshot.data!.capsule.id
+                            : widget.id;
+                    final result = await context
+                        .push<String>('/truck-new?orderId=$targetOrderId');
+                    if (result != null && mounted) {
+                      _reload();
+                    }
+                  },
+                  icon: const Icon(Icons.edit),
+                  tooltip: '予約・ステータスを編集',
+                ),
               IconButton(
                 onPressed: _reload,
                 icon: const Icon(Icons.refresh),
@@ -414,6 +445,8 @@ class _DetailPageState extends State<DetailPage> {
           // トラック予約の場合は「支払い金額」と「関連した請求の合計額」をそれぞれ表示
           if (order.isTruckReservation) ...[
             _buildPaymentSummaryCard(order, data.relatedInvoices),
+            const SizedBox(height: 16),
+            _buildTruckReceiptCard(context, order, rawData),
             const SizedBox(height: 16),
             _buildRelatedInvoicesCard(context, order, data.relatedInvoices),
             const SizedBox(height: 16),
@@ -513,7 +546,8 @@ class _DetailPageState extends State<DetailPage> {
                   ),
                   const Divider(),
                   ...rawData.entries.map((entry) {
-                    final displayValue = entry.key == 'invoiceImageBase64'
+                    final displayValue = (entry.key == 'invoiceImageBase64' ||
+                            entry.key == 'receiptImageBase64')
                         ? '(Base64画像データ)'
                         : entry.value.toString();
                     return _buildRawDataRow(entry.key, displayValue);
@@ -712,6 +746,108 @@ class _DetailPageState extends State<DetailPage> {
                 ),
               ],
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTruckReceiptCard(
+    BuildContext context,
+    model.OrderCapsule order,
+    Map<String, dynamic> rawData,
+  ) {
+    final targetOrderId = order.id.isNotEmpty ? order.id : widget.id;
+    final receiptUrl = rawData['receiptUrl']?.toString() ?? '';
+    final receiptDate = rawData['receiptDate']?.toString() ?? '';
+    final receiptIssuer = rawData['receiptIssuer']?.toString() ?? '';
+    final receiptAmount = _parseAmount(rawData['receiptAmount']);
+    final receiptImageBytes =
+        _decodeInlineImage(rawData['receiptImageBase64']);
+    final hasReceipt = receiptUrl.isNotEmpty ||
+        receiptImageBytes != null ||
+        receiptAmount != null;
+
+    return Card(
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'トラック領収書',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () async {
+                    final result = await context.push<String>(
+                        '/truck-new?orderId=$targetOrderId&state=paid');
+                    if (result != null && mounted) {
+                      _reload();
+                    }
+                  },
+                  icon: const Icon(Icons.add_a_photo, size: 18),
+                  label: Text(hasReceipt ? '領収書を更新' : '領収書を登録'),
+                ),
+              ],
+            ),
+            const Divider(),
+            if (!hasReceipt)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8.0),
+                child: Text(
+                  'このトラック予約の領収書はまだ登録されていません。',
+                  style: TextStyle(color: Colors.grey[600]),
+                ),
+              )
+            else ...[
+              if (receiptImageBytes != null) ...[
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    color: Colors.grey[200],
+                    constraints: const BoxConstraints(maxHeight: 220),
+                    child: Image.memory(
+                      receiptImageBytes,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (receiptDate.isNotEmpty)
+                _buildListTile(Icons.calendar_today, '領収日', receiptDate),
+              if (receiptAmount != null)
+                _buildListTile(
+                  Icons.receipt,
+                  '領収金額',
+                  '¥${_yenFormat.format(receiptAmount)}',
+                ),
+              if (receiptIssuer.isNotEmpty)
+                _buildListTile(Icons.store, '発行元', receiptIssuer),
+              if (receiptUrl.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                ElevatedButton.icon(
+                  onPressed: () => _launchUrl(receiptUrl),
+                  icon: const Icon(Icons.open_in_new),
+                  label: const Text('領収書データを閲覧'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.indigo,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ],
         ),
       ),

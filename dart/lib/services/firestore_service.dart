@@ -378,6 +378,152 @@ class FirestoreService {
     return results;
   }
 
+  /// トラック予約カプセルに領収書情報（URL・画像・金額・支払済み状態）を紐づけて更新する
+  Future<void> attachReceiptToTruckOrder({
+    required String truckOrderId,
+    required String receiptDate,
+    required int amount,
+    required String issuer,
+    String? receiptUrl,
+    String? receiptImageBase64,
+    bool markAsPaid = true,
+    bool updatePrice = true,
+  }) async {
+    final updateData = <String, dynamic>{
+      'receiptDate': receiptDate,
+      'receiptAmount': amount,
+      'lastUpdated': DateTime.now().toUtc().toIso8601String(),
+      if (issuer.isNotEmpty) 'receiptIssuer': issuer,
+      if (receiptUrl != null && receiptUrl.isNotEmpty) 'receiptUrl': receiptUrl,
+      if (receiptImageBase64 != null && receiptImageBase64.isNotEmpty)
+        'receiptImageBase64': receiptImageBase64,
+      if (updatePrice && amount > 0) 'price': amount.toString(),
+      if (markAsPaid) ...{
+        'state': State.paid.name,
+        'percentage': '100%',
+      },
+    };
+
+    await _firestore
+        .collection('orders')
+        .doc(truckOrderId)
+        .set(updateData, SetOptions(merge: true));
+  }
+
+  /// 手動で新しいトラック予約カプセルを作成し、そのドキュメント ID を返す
+  Future<String> createTruckOrder({
+    required String objectName,
+    required String date,
+    State state = State.reserved,
+    String price = '',
+    String reserver = '',
+    String carType = '',
+    String pickupLocation = '',
+    String departureDate = '',
+    String returnDate = '',
+  }) async {
+    final newDocRef = _firestore.collection('orders').doc();
+    final newId = newDocRef.id;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final percentage = state == State.unknown
+        ? '0%'
+        : '${(state.index / (State.values.length - 1) * 100).toInt()}%';
+
+    final data = <String, dynamic>{
+      'id': newId,
+      'state': state.name,
+      'percentage': percentage,
+      'date': date.trim(),
+      'price': price.trim().isNotEmpty ? price.trim() : '不明',
+      'objectName': objectName.trim(),
+      'lastUpdated': nowIso,
+      'createdAt': nowIso,
+      'url': '',
+      'reserver': reserver.trim(),
+      'BGColor': '',
+      'isLineSent': false,
+      'parentOrderId': '',
+      'relatedInvoiceIds': <String>[],
+      'capsuleType': 'truck',
+      if (carType.trim().isNotEmpty) 'carType': carType.trim(),
+      if (pickupLocation.trim().isNotEmpty)
+        'pickupLocation': pickupLocation.trim(),
+      if (departureDate.trim().isNotEmpty)
+        'departureDate': departureDate.trim(),
+      if (returnDate.trim().isNotEmpty) 'returnDate': returnDate.trim(),
+    };
+
+    await newDocRef.set(data);
+    return newId;
+  }
+
+  /// トラック予約カプセルを新規作成または更新し、ドキュメント ID を返す
+  Future<String> upsertTruckOrder({
+    String? existingOrderId,
+    required String objectName,
+    required String date,
+    required State state,
+    String price = '',
+    String reserver = '',
+    String carType = '',
+    String pickupLocation = '',
+    String departureDate = '',
+    String returnDate = '',
+    String receiptDate = '',
+    int? receiptAmount,
+    String receiptIssuer = '',
+    String? receiptUrl,
+    String? receiptImageBase64,
+    String? imageUrl,
+  }) async {
+    final isNew = existingOrderId == null || existingOrderId.trim().isEmpty;
+    final docRef = isNew
+        ? _firestore.collection('orders').doc()
+        : _firestore.collection('orders').doc(existingOrderId.trim());
+    final docId = docRef.id;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final percentage = state == State.unknown
+        ? '0%'
+        : '${(state.index / (State.values.length - 1) * 100).toInt()}%';
+
+    final data = <String, dynamic>{
+      'id': docId,
+      'state': state.name,
+      'percentage': percentage,
+      'date': date.trim(),
+      'price': price.trim().isNotEmpty ? price.trim() : '不明',
+      'objectName': objectName.trim(),
+      'lastUpdated': nowIso,
+      'reserver': reserver.trim(),
+      'capsuleType': 'truck',
+      if (isNew) ...{
+        'createdAt': nowIso,
+        'url': '',
+        'BGColor': '',
+        'isLineSent': false,
+        'parentOrderId': '',
+        'relatedInvoiceIds': <String>[],
+      },
+      if (carType.trim().isNotEmpty) 'carType': carType.trim(),
+      if (pickupLocation.trim().isNotEmpty)
+        'pickupLocation': pickupLocation.trim(),
+      if (departureDate.trim().isNotEmpty)
+        'departureDate': departureDate.trim(),
+      if (returnDate.trim().isNotEmpty) 'returnDate': returnDate.trim(),
+      if (receiptDate.trim().isNotEmpty) 'receiptDate': receiptDate.trim(),
+      if (receiptAmount != null) 'receiptAmount': receiptAmount,
+      if (receiptIssuer.trim().isNotEmpty)
+        'receiptIssuer': receiptIssuer.trim(),
+      if (receiptUrl != null && receiptUrl.isNotEmpty) 'receiptUrl': receiptUrl,
+      if (receiptImageBase64 != null && receiptImageBase64.isNotEmpty)
+        'receiptImageBase64': receiptImageBase64,
+      if (imageUrl != null && imageUrl.isNotEmpty) 'imageUrl': imageUrl,
+    };
+
+    await docRef.set(data, SetOptions(merge: true));
+    return docId;
+  }
+
   // 新規ドキュメントとしてデータを追加する（ID自動生成）
   Future<void> addOrder(Map<String, dynamic> orderData,String collectionName) async {
     try {

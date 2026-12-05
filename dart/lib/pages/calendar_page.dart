@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:table_calendar/table_calendar.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared/capsules.dart' as model;
@@ -69,11 +70,42 @@ class _CalendarPageState extends State<CalendarPage> {
       appBar: AppBar(
         title: const Text('Order Calendar'),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
+        actions: [
+          TextButton.icon(
+            onPressed: () {
+              final targetDate =
+                  DateFormat('yyyy-MM-dd').format(_selectedDay ?? _focusedDay);
+              context.push('/truck-new?date=$targetDate');
+            },
+            icon: const Icon(Icons.add_circle_outline),
+            label: const Text('予約追加'),
+          ),
+        ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => context.push('/upload'),
-        icon: const Icon(Icons.receipt_long),
-        label: const Text('請求書アップロード'),
+      floatingActionButton: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          FloatingActionButton.extended(
+            heroTag: 'truck_form_fab',
+            onPressed: () {
+              final targetDate =
+                  DateFormat('yyyy-MM-dd').format(_selectedDay ?? _focusedDay);
+              context.push('/truck-new?date=$targetDate&state=paid');
+            },
+            backgroundColor: Colors.indigo,
+            foregroundColor: Colors.white,
+            icon: const Icon(Icons.local_shipping),
+            label: const Text('トラック領収書・更新'),
+          ),
+          const SizedBox(height: 12),
+          FloatingActionButton.extended(
+            heroTag: 'invoice_upload_fab',
+            onPressed: () => context.push('/upload'),
+            icon: const Icon(Icons.receipt_long),
+            label: const Text('請求書アップロード'),
+          ),
+        ],
       ),
       body: Column(
         children: [

@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'pages/calendar_page.dart';
 import 'pages/detail_page.dart';
 import 'pages/invoice_uploader.dart';
+import 'pages/truck_order_form.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 
@@ -59,6 +60,17 @@ final GoRouter _router = GoRouter(
           builder: (BuildContext context, GoRouterState state) {
             return InvoiceUploaderPage(
               initialOrderId: state.uri.queryParameters['orderId'],
+            );
+          },
+        ),
+        GoRoute(
+          path: 'truck-new',
+          builder: (BuildContext context, GoRouterState state) {
+            return TruckOrderFormPage(
+              initialOrderId: state.uri.queryParameters['orderId'],
+              initialDate: state.uri.queryParameters['date'],
+              initialObjectName: state.uri.queryParameters['objectName'],
+              initialStateName: state.uri.queryParameters['state'],
             );
           },
         ),
