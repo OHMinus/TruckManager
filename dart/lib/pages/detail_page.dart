@@ -337,6 +337,115 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  Future<void> _confirmAndDeleteOrder(_DetailData data) async {
+    final order = data.capsule;
+    final targetId = order.id.isNotEmpty ? order.id : widget.id;
+    final label = order.isInvoice ? '請求書' : 'トラック予約';
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('$labelを削除'),
+        content: Text(
+          '「${order.objectName.isNotEmpty ? order.objectName : targetId}」を削除しますか？\nこの操作は取り消せません。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('キャンセル'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('削除する'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await _firestoreService.deleteOrderCapsule(
+        targetId,
+        isInvoice: order.isInvoice,
+        parentOrderId: order.parentOrderId,
+        relatedInvoiceIds: order.relatedInvoiceIds,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('$labelを削除しました。'),
+          backgroundColor: Colors.green,
+        ),
+      );
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop(true);
+      } else {
+        context.go('/');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('削除に失敗しました: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> _confirmAndClearReceipt(String targetOrderId) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('領収書を削除'),
+        content: const Text(
+          'このトラック予約に紐づいた領収書情報（画像・金額・発行元など）を削除しますか？\n※ トラック予約自体は残ります。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('キャンセル'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('削除する'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await _firestoreService.clearTruckReceipt(targetOrderId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('領収書情報を削除しました。'),
+          backgroundColor: Colors.green,
+        ),
+      );
+      _reload();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('領収書の削除に失敗しました: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<_DetailData>(
@@ -377,6 +486,12 @@ class _DetailPageState extends State<DetailPage> {
                 icon: const Icon(Icons.refresh),
                 tooltip: '再読み込み',
               ),
+              if (snapshot.hasData)
+                IconButton(
+                  onPressed: () => _confirmAndDeleteOrder(snapshot.data!),
+                  icon: const Icon(Icons.delete_outline),
+                  tooltip: isInvoice ? '請求書を削除' : 'トラック予約を削除',
+                ),
             ],
           ),
           body: _buildBody(context, snapshot),
@@ -795,6 +910,12 @@ class _DetailPageState extends State<DetailPage> {
                   icon: const Icon(Icons.add_a_photo, size: 18),
                   label: Text(hasReceipt ? '領収書を更新' : '領収書を登録'),
                 ),
+                if (hasReceipt)
+                  IconButton(
+                    onPressed: () => _confirmAndClearReceipt(targetOrderId),
+                    icon: const Icon(Icons.delete_outline, color: Colors.red),
+                    tooltip: '領収書を削除',
+                  ),
               ],
             ),
             const Divider(),

@@ -524,6 +524,76 @@ class FirestoreService {
     return docId;
   }
 
+  /// トラック予約に紐づいた領収書情報のみを削除する（予約自体は残す）
+  Future<void> clearTruckReceipt(String truckOrderId) async {
+    await _firestore.collection('orders').doc(truckOrderId).update({
+      'receiptDate': FieldValue.delete(),
+      'receiptAmount': FieldValue.delete(),
+      'receiptIssuer': FieldValue.delete(),
+      'receiptUrl': FieldValue.delete(),
+      'receiptImageBase64': FieldValue.delete(),
+      'lastUpdated': DateTime.now().toUtc().toIso8601String(),
+    });
+  }
+
+  /// トラック予約または請求書カプセルを削除し、相互参照もクリーンアップする
+  Future<void> deleteOrderCapsule(
+    String orderId, {
+    required bool isInvoice,
+    String parentOrderId = '',
+    List<String> relatedInvoiceIds = const [],
+  }) async {
+    final batch = _firestore.batch();
+
+    if (isInvoice) {
+      final trimmedParent = parentOrderId.trim();
+      if (trimmedParent.isNotEmpty) {
+        final parentRef = _firestore.collection('orders').doc(trimmedParent);
+        final parentSnap = await parentRef.get();
+        if (parentSnap.exists) {
+          batch.update(parentRef, {
+            'relatedInvoiceIds': FieldValue.arrayRemove([orderId]),
+          });
+        }
+      }
+    } else {
+      final Set<String> invoiceIdsToUnlink = Set.of(
+        relatedInvoiceIds.where((id) => id.isNotEmpty && id != orderId),
+      );
+      try {
+        final querySnap = await _firestore
+            .collection('orders')
+            .where('parentOrderId', isEqualTo: orderId)
+            .get();
+        for (final doc in querySnap.docs) {
+          if (doc.id != orderId) {
+            invoiceIdsToUnlink.add(doc.id);
+          }
+        }
+      } catch (e) {
+        print('🔥 Firestore Query Unlink Error: $e');
+      }
+
+      for (final invId in invoiceIdsToUnlink) {
+        final invRef = _firestore.collection('orders').doc(invId);
+        final invSnap = await invRef.get();
+        if (invSnap.exists) {
+          batch.set(
+            invRef,
+            {
+              'parentOrderId': '',
+              'relatedOrderId': '',
+            },
+            SetOptions(merge: true),
+          );
+        }
+      }
+    }
+
+    batch.delete(_firestore.collection('orders').doc(orderId));
+    await batch.commit();
+  }
+
   // 新規ドキュメントとしてデータを追加する（ID自動生成）
   Future<void> addOrder(Map<String, dynamic> orderData,String collectionName) async {
     try {

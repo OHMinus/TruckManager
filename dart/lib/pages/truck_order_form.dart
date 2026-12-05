@@ -428,6 +428,75 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     }
   }
 
+  Future<void> _deleteCurrentOrder() async {
+    final targetId = _editingOrderId;
+    if (targetId == null) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('トラック予約を削除'),
+        content: Text(
+          '「${_objectNameController.text.isNotEmpty ? _objectNameController.text : targetId}」を削除しますか？\nこの操作は取り消せません。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('キャンセル'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('削除する'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isSaving = true);
+    try {
+      final matched =
+          _existingTruckOrders.where((o) => o.id == targetId).toList();
+      final relatedIds = matched.isNotEmpty
+          ? matched.first.capsule.relatedInvoiceIds
+          : const <String>[];
+
+      await _firestoreService.deleteOrderCapsule(
+        targetId,
+        isInvoice: false,
+        relatedInvoiceIds: relatedIds,
+      );
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('トラック予約を削除しました。'),
+          backgroundColor: Colors.green,
+        ),
+      );
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop('');
+      } else {
+        context.go('/');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('削除に失敗しました: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
   double _stateProgress(model.State s) {
     switch (s) {
       case model.State.unknown:
@@ -511,6 +580,24 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
                   ),
                 ),
               ),
+              if (_editingOrderId != null) ...[
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: busy ? null : _deleteCurrentOrder,
+                  icon: const Icon(Icons.delete_outline, color: Colors.red),
+                  label: const Text(
+                    'このトラック予約を削除する',
+                    style: TextStyle(color: Colors.red),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: Colors.red),
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 32),
             ],
           ),
