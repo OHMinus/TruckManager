@@ -401,6 +401,7 @@ class FirestoreService {
       if (markAsPaid) ...{
         'state': State.paid.name,
         'percentage': '100%',
+        'isLineSent': false,
       },
     };
 
@@ -486,6 +487,15 @@ class FirestoreService {
         ? '0%'
         : '${(state.index / (State.values.length - 1) * 100).toInt()}%';
 
+    bool shouldResetLineSent = isNew;
+    if (!isNew && state == State.paid) {
+      final existingSnap = await docRef.get();
+      final prevState = existingSnap.data()?['state']?.toString();
+      if (prevState != State.paid.name) {
+        shouldResetLineSent = true;
+      }
+    }
+
     final data = <String, dynamic>{
       'id': docId,
       'state': state.name,
@@ -496,11 +506,11 @@ class FirestoreService {
       'lastUpdated': nowIso,
       'reserver': reserver.trim(),
       'capsuleType': 'truck',
+      if (shouldResetLineSent) 'isLineSent': false,
       if (isNew) ...{
         'createdAt': nowIso,
         'url': '',
         'BGColor': '',
-        'isLineSent': false,
         'parentOrderId': '',
         'relatedInvoiceIds': <String>[],
       },
