@@ -1,0 +1,931 @@
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart';
+import 'package:shared/capsules.dart' as model;
+
+import '../services/ai_service.dart';
+import '../services/firestore_service.dart';
+import '../services/gdrive_service.dart';
+
+class _PassbookRowItem {
+  PassbookEntry entry;
+  List<Map<String, dynamic>> dbDuplicates;
+  bool hasInImageDuplicate;
+  bool skipAsDuplicate;
+  String? selectedOrderId;
+  String matchReason;
+  bool isManualLink;
+
+  _PassbookRowItem({
+    required this.entry,
+    this.dbDuplicates = const [],
+    this.hasInImageDuplicate = false,
+    this.skipAsDuplicate = false,
+    this.selectedOrderId,
+    this.matchReason = '',
+    this.isManualLink = false,
+  });
+
+  bool get hasAnyDuplicate => dbDuplicates.isNotEmpty || hasInImageDuplicate;
+}
+
+class PassbookUploaderPage extends StatefulWidget {
+  const PassbookUploaderPage({super.key});
+
+  @override
+  State<PassbookUploaderPage> createState() => _PassbookUploaderPageState();
+}
+
+class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
+  final ImagePicker _picker = ImagePicker();
+  final AiService _aiService = AiService();
+  final FirestoreService _firestoreService = FirestoreService();
+  final GDriveService _gdriveService = GDriveService();
+  final NumberFormat _yenFormat = NumberFormat('#,###');
+
+  XFile? _selectedImage;
+  Uint8List? _imageBytes;
+  bool _isAnalyzing = false;
+  bool _isSaving = false;
+  bool _uploadImageToDrive = true;
+
+  List<OrderRecord> _allOrders = [];
+  Map<String, List<Map<String, dynamic>>> _existingPaymentKeys = {};
+  List<_PassbookRowItem> _rows = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadReferenceData();
+  }
+
+  Future<void> _loadReferenceData() async {
+    final results = await Future.wait([
+      _firestoreService.getAllOrdersForMatching(),
+      _firestoreService.getExistingPaymentRecordsByKey(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _allOrders = results[0] as List<OrderRecord>;
+      _existingPaymentKeys =
+          results[1] as Map<String, List<Map<String, dynamic>>>;
+    });
+    _refreshDuplicateFlags();
+  }
+
+  Future<void> _pickImage(ImageSource source) async {
+    try {
+      final XFile? image = await _picker.pickImage(
+        source: source,
+        maxWidth: 1600,
+        imageQuality: 85,
+      );
+      if (image == null) return;
+
+      final bytes = await image.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        _selectedImage = image;
+        _imageBytes = bytes;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('画像の選択に失敗しました: $e')),
+      );
+    }
+  }
+
+  Future<void> _analyzePassbook() async {
+    if (_selectedImage == null) return;
+
+    setState(() => _isAnalyzing = true);
+
+    try {
+      // 最新の注文・重複データを再取得
+      await _loadReferenceData();
+
+      final entries =
+          await _aiService.extractPassbookEntries(_selectedImage!);
+      if (!mounted) return;
+
+      if (entries == null) {
+        setState(() => _isAnalyzing = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _aiService.lastError ?? '通帳の読み取りに失敗しました。手動で明細を追加できます。',
+            ),
+            backgroundColor: Colors.orange.shade800,
+          ),
+        );
+        return;
+      }
+
+      final newRows = entries.map((e) => _PassbookRowItem(entry: e)).toList();
+      _rows = newRows;
+      _refreshDuplicateFlags(autoSetSkipOnDbDuplicate: true);
+
+      // 重複スキップ対象外かつ入金明細に対して AI で 1対1 自動照合
+      await _runAutoMatch();
+
+      if (!mounted) return;
+      setState(() => _isAnalyzing = false);
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${_rows.length}件の通帳明細を読み取りました。重複と連携先を確認してください。'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isAnalyzing = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('解析エラー: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  void _refreshDuplicateFlags({bool autoSetSkipOnDbDuplicate = false}) {
+    final Map<String, int> inImageCounts = {};
+    for (final row in _rows) {
+      final key = '${row.entry.date}_${row.entry.amount}';
+      inImageCounts[key] = (inImageCounts[key] ?? 0) + 1;
+    }
+
+    setState(() {
+      for (final row in _rows) {
+        final key = '${row.entry.date}_${row.entry.amount}';
+        final dbDup = _existingPaymentKeys[key] ?? const [];
+        final inImgDup = (inImageCounts[key] ?? 0) > 1;
+        row.dbDuplicates = dbDup;
+        row.hasInImageDuplicate = inImgDup;
+        if (autoSetSkipOnDbDuplicate && dbDup.isNotEmpty) {
+          row.skipAsDuplicate = true;
+        }
+      }
+    });
+  }
+
+  Future<void> _runAutoMatch() async {
+    final unpaidOrders = _allOrders
+        .where((o) => o.capsule.state == model.State.unpaid)
+        .toList();
+    if (unpaidOrders.isEmpty || _rows.isEmpty) return;
+
+    final ordersJson = unpaidOrders
+        .map((o) => {
+              'id': o.id,
+              'date': o.capsule.date,
+              'price': o.capsule.price,
+              'objectName': o.capsule.objectName,
+              'reserver': o.capsule.reserver,
+              'capsuleType': o.capsule.capsuleType,
+            })
+        .toList();
+
+    final suggestions = await _aiService.matchPassbookEntriesToOrders(
+      entries: _rows.map((r) => r.entry).toList(),
+      ordersJson: ordersJson,
+    );
+
+    if (!mounted) return;
+
+    final validOrderIds = unpaidOrders.map((o) => o.id).toSet();
+    final sorted = suggestions
+        .where((s) =>
+            s.entryIndex >= 0 &&
+            s.entryIndex < _rows.length &&
+            validOrderIds.contains(s.orderId) &&
+            (s.confidence == 'high' || s.confidenceScore >= 0.7))
+        .toList()
+      ..sort((a, b) => b.confidenceScore.compareTo(a.confidenceScore));
+
+    final usedEntries = <int>{};
+    final usedOrders = <String>{};
+
+    // 手動で既に選択済みの注文は優先保護
+    for (var i = 0; i < _rows.length; i++) {
+      final row = _rows[i];
+      if (row.isManualLink && row.selectedOrderId != null) {
+        usedEntries.add(i);
+        usedOrders.add(row.selectedOrderId!);
+      }
+    }
+
+    setState(() {
+      for (final s in sorted) {
+        final row = _rows[s.entryIndex];
+        if (row.skipAsDuplicate) continue;
+        if (usedEntries.contains(s.entryIndex) ||
+            usedOrders.contains(s.orderId)) {
+          continue;
+        }
+        row.selectedOrderId = s.orderId;
+        row.matchReason = s.reason;
+        row.isManualLink = false;
+        usedEntries.add(s.entryIndex);
+        usedOrders.add(s.orderId);
+      }
+    });
+  }
+
+  Future<void> _selectOrderManually(int rowIndex) async {
+    final row = _rows[rowIndex];
+    final currentOrderId = row.selectedOrderId ?? '';
+
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        String tempSelected = currentOrderId;
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('連携する注文を選択（1対1）'),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '通帳明細: ${row.entry.date} / ¥${_yenFormat.format(row.entry.amount)} (${row.entry.description})',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      RadioListTile<String>(
+                        value: '',
+                        groupValue: tempSelected,
+                        onChanged: (val) =>
+                            setDialogState(() => tempSelected = val ?? ''),
+                        title: const Text('連携しない（未対応として記録）'),
+                        dense: true,
+                      ),
+                      const Divider(),
+                      ..._allOrders.map((rec) {
+                        final assignedIndex = _rows.indexWhere((r) =>
+                            r != row &&
+                            !r.skipAsDuplicate &&
+                            r.selectedOrderId == rec.id);
+                        final isTakenElsewhere = assignedIndex >= 0;
+                        final title = rec.capsule.objectName.isNotEmpty
+                            ? rec.capsule.objectName
+                            : rec.id;
+                        final stateLabel =
+                            model.StateJp[rec.capsule.state] ??
+                                rec.capsule.state.name;
+                        final typeLabel =
+                            rec.capsule.isInvoice ? '請求書' : 'トラック';
+
+                        return RadioListTile<String>(
+                          value: rec.id,
+                          groupValue: tempSelected,
+                          onChanged: (val) =>
+                              setDialogState(() => tempSelected = val ?? ''),
+                          title: Text(
+                            '[$typeLabel] $title${isTakenElsewhere ? " (他の行に割当中)" : ""}',
+                            style: TextStyle(
+                              fontWeight: rec.capsule.state == model.State.unpaid
+                                  ? FontWeight.bold
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                          subtitle: Text(
+                            '日付: ${rec.capsule.date} | 金額: ${rec.capsule.price} | $stateLabel',
+                          ),
+                          dense: true,
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('キャンセル'),
+                ),
+                ElevatedButton(
+                  onPressed: () =>
+                      Navigator.of(dialogContext).pop(tempSelected),
+                  child: const Text('決定'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (chosen == null) return;
+
+    setState(() {
+      if (chosen.isEmpty) {
+        row.selectedOrderId = null;
+        row.matchReason = '';
+        row.isManualLink = true;
+      } else {
+        // 1対1保証：同じ注文が他の行に割り当てられていれば解除する
+        for (var i = 0; i < _rows.length; i++) {
+          if (i != rowIndex && _rows[i].selectedOrderId == chosen) {
+            _rows[i].selectedOrderId = null;
+            _rows[i].matchReason = '';
+            _rows[i].isManualLink = false;
+          }
+        }
+        row.selectedOrderId = chosen;
+        row.matchReason = '手動で連携';
+        row.isManualLink = true;
+        row.skipAsDuplicate = false;
+      }
+    });
+  }
+
+  Future<void> _editOrAddEntry({int? editIndex}) async {
+    final existing = editIndex != null ? _rows[editIndex].entry : null;
+    final dateCtrl = TextEditingController(
+      text: existing?.date ?? DateFormat('yyyy-MM-dd').format(DateTime.now()),
+    );
+    final amountCtrl = TextEditingController(
+      text: existing != null ? existing.amount.toString() : '',
+    );
+    final descCtrl = TextEditingController(
+      text: existing?.description ?? '',
+    );
+    String type = existing?.type ?? 'deposit';
+
+    final saved = await showDialog<PassbookEntry>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(editIndex != null ? '通帳明細を編集' : '通帳明細を手動追加'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  value: type,
+                  decoration: const InputDecoration(
+                    labelText: '種別',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 'deposit', child: Text('入金')),
+                    DropdownMenuItem(value: 'withdrawal', child: Text('出金')),
+                  ],
+                  onChanged: (val) {
+                    if (val != null) setDialogState(() => type = val);
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: dateCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '日付 (YYYY-MM-DD)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: amountCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: '金額（円）',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: descCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '摘要 / 振込人',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('キャンセル'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final parsedAmt = int.tryParse(
+                      amountCtrl.text.replaceAll(RegExp(r'[^0-9]'), ''),
+                    ) ??
+                    0;
+                if (parsedAmt <= 0) return;
+                Navigator.of(dialogContext).pop(
+                  PassbookEntry(
+                    date: dateCtrl.text.trim(),
+                    amount: parsedAmt,
+                    type: type,
+                    description: descCtrl.text.trim(),
+                  ),
+                );
+              },
+              child: const Text('反映'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    dateCtrl.dispose();
+    amountCtrl.dispose();
+    descCtrl.dispose();
+
+    if (saved == null) return;
+
+    setState(() {
+      if (editIndex != null) {
+        _rows[editIndex].entry = saved;
+      } else {
+        _rows.add(_PassbookRowItem(entry: saved));
+      }
+    });
+    _refreshDuplicateFlags();
+  }
+
+  Future<void> _commitAll() async {
+    if (_rows.isEmpty) return;
+
+    setState(() => _isSaving = true);
+
+    int matchedCount = 0;
+    int unmatchedCount = 0;
+    int skippedCount = 0;
+    String? passbookDriveUrl;
+
+    try {
+      if (_uploadImageToDrive && _imageBytes != null) {
+        final dateTag = DateFormat('yyyy-MM-dd').format(DateTime.now());
+        passbookDriveUrl = await _gdriveService.uploadImage(
+          fileName: 'Passbook_${dateTag}_${DateTime.now().millisecondsSinceEpoch}.png',
+          bytes: _imageBytes!,
+          mimeType: 'image/png',
+        );
+      }
+
+      for (final row in _rows) {
+        if (row.skipAsDuplicate) {
+          skippedCount++;
+          continue;
+        }
+
+        final targetOrderId = row.selectedOrderId;
+        if (targetOrderId != null && targetOrderId.isNotEmpty) {
+          final orderMatches =
+              _allOrders.where((o) => o.id == targetOrderId).toList();
+          if (orderMatches.isNotEmpty) {
+            await _firestoreService.savePassbookMatch(
+              order: orderMatches.first,
+              depositDate: row.entry.date,
+              amount: row.entry.amount,
+              description: row.entry.description,
+              reason: row.matchReason.isNotEmpty
+                  ? row.matchReason
+                  : (row.isManualLink ? '手動で連携' : 'AI により自動照合'),
+              isManual: row.isManualLink,
+              passbookImageUrl: passbookDriveUrl,
+            );
+            matchedCount++;
+            continue;
+          }
+        }
+
+        await _firestoreService.savePassbookUnmatched(
+          depositDate: row.entry.date,
+          amount: row.entry.amount,
+          description: row.entry.description,
+          type: row.entry.type,
+          reason: row.hasAnyDuplicate
+              ? '重複候補（別取引として登録）・対応する注文未選択'
+              : '対応する注文が未選択のため未対応として保存',
+          passbookImageUrl: passbookDriveUrl,
+        );
+        unmatchedCount++;
+      }
+
+      await _loadReferenceData();
+
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _rows = [];
+        _selectedImage = null;
+        _imageBytes = null;
+      });
+
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('通帳データの処理が完了しました'),
+          content: Text(
+            '・1対1で入金確定 (payment/matched): $matchedCount 件\n'
+            '・未対応として記録 (payment/unmatched): $unmatchedCount 件\n'
+            '・重複のためスキップ: $skippedCount 件'
+            '${passbookDriveUrl != null ? "\n\n通帳画像も Google Drive に保存しました。" : ""}',
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('保存中にエラーが発生しました: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final busy = _isAnalyzing || _isSaving;
+
+    return Scaffold(
+      backgroundColor: Colors.grey[100],
+      appBar: AppBar(
+        title: const Text(
+          '通帳データ読み取り・照合',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildImageCard(busy),
+            const SizedBox(height: 16),
+            _buildEntriesSection(busy),
+            if (_rows.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              CheckboxListTile(
+                value: _uploadImageToDrive,
+                onChanged: busy
+                    ? null
+                    : (val) => setState(() => _uploadImageToDrive = val ?? true),
+                title: const Text('通帳の撮影画像も Google Drive に保存する'),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+              ),
+              const SizedBox(height: 8),
+              ElevatedButton.icon(
+                onPressed: busy ? null : _commitAll,
+                icon: _isSaving
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.check_circle_outline),
+                label: Text(
+                  _isSaving ? 'Firestore へ反映中...' : '確認した内容で確定・反映する',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.teal,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 32),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildImageCard(bool busy) {
+    return Card(
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              '1. 通帳の写真・スクリーンショットを選択',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            if (_imageBytes != null) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  color: Colors.grey[200],
+                  constraints: const BoxConstraints(maxHeight: 260),
+                  child: Image.memory(_imageBytes!, fit: BoxFit.contain),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed:
+                      busy ? null : () => _pickImage(ImageSource.gallery),
+                  icon: const Icon(Icons.photo_library),
+                  label: const Text('ギャラリーから選択'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: busy ? null : () => _pickImage(ImageSource.camera),
+                  icon: const Icon(Icons.camera_alt),
+                  label: const Text('カメラで撮影'),
+                ),
+                if (_selectedImage != null)
+                  ElevatedButton.icon(
+                    onPressed: busy ? null : _analyzePassbook,
+                    icon: _isAnalyzing
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.auto_awesome),
+                    label: Text(_isAnalyzing ? 'AI で解析中...' : 'AI で通帳を読み取る'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.teal,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEntriesSection(bool busy) {
+    return Card(
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '2. 読み取り明細・重複判断・1対1連携',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: busy ? null : () => _editOrAddEntry(),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('手動追加'),
+                ),
+              ],
+            ),
+            const Divider(),
+            if (_rows.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12.0),
+                child: Text(
+                  '通帳画像を読み取るか、「手動追加」から明細を追加してください。',
+                  style: TextStyle(color: Colors.grey[600]),
+                ),
+              )
+            else
+              ...List.generate(_rows.length, (index) {
+                return _buildRowCard(index, busy);
+              }),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRowCard(int index, bool busy) {
+    final row = _rows[index];
+    final linkedOrder = row.selectedOrderId != null
+        ? _allOrders
+            .where((o) => o.id == row.selectedOrderId)
+            .toList()
+        : <OrderRecord>[];
+    final linkedRecord = linkedOrder.isNotEmpty ? linkedOrder.first : null;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: row.skipAsDuplicate
+              ? Colors.grey.shade400
+              : (row.hasAnyDuplicate
+                  ? Colors.orange.shade400
+                  : (linkedRecord != null
+                      ? Colors.teal.shade400
+                      : Colors.grey.shade300)),
+          width: row.hasAnyDuplicate || linkedRecord != null ? 1.5 : 1,
+        ),
+        color: row.skipAsDuplicate ? Colors.grey.shade100 : Colors.white,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Chip(
+                label: Text(
+                  row.entry.type == 'withdrawal' ? '出金' : '入金',
+                  style: const TextStyle(fontSize: 11),
+                ),
+                backgroundColor: row.entry.type == 'withdrawal'
+                    ? Colors.red.shade50
+                    : Colors.green.shade50,
+                visualDensity: VisualDensity.compact,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '${row.entry.date}   ¥${_yenFormat.format(row.entry.amount)}',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    decoration: row.skipAsDuplicate
+                        ? TextDecoration.lineThrough
+                        : null,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: busy ? null : () => _editOrAddEntry(editIndex: index),
+                icon: const Icon(Icons.edit, size: 18),
+                tooltip: '明細を編集',
+              ),
+              IconButton(
+                onPressed: busy
+                    ? null
+                    : () {
+                        setState(() => _rows.removeAt(index));
+                        _refreshDuplicateFlags();
+                      },
+                icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                tooltip: '行を削除',
+              ),
+            ],
+          ),
+          if (row.entry.description.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(
+                '摘要: ${row.entry.description}',
+                style: TextStyle(color: Colors.grey[800]),
+              ),
+            ),
+
+          // 重複がある場合の判断UI
+          if (row.hasAnyDuplicate) ...[
+            Container(
+              padding: const EdgeInsets.all(10),
+              margin: const EdgeInsets.symmetric(vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.orange.shade50,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.orange.shade300),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.warning_amber_rounded,
+                          size: 18, color: Colors.orange.shade900),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          row.dbDuplicates.isNotEmpty
+                              ? '重複候補あり（既存DBに同日・同額の記録が ${row.dbDuplicates.length} 件あります）'
+                              : '画像内重複あり（同じ通帳画像に同日・同額の行が複数あります）',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.orange.shade900,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (row.dbDuplicates.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        '既存: ${row.dbDuplicates.map((d) => "${d['source']} (${d['institution']})").join(", ")}',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('重複のためスキップ'),
+                        selected: row.skipAsDuplicate,
+                        onSelected: busy
+                            ? null
+                            : (_) => setState(() {
+                                  row.skipAsDuplicate = true;
+                                  row.selectedOrderId = null;
+                                }),
+                      ),
+                      ChoiceChip(
+                        label: const Text('別取引として処理する'),
+                        selected: !row.skipAsDuplicate,
+                        onSelected: busy
+                            ? null
+                            : (_) =>
+                                setState(() => row.skipAsDuplicate = false),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          // 1対1連携UI（スキップしない場合）
+          if (!row.skipAsDuplicate) ...[
+            const Divider(),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        linkedRecord != null
+                            ? '連携先: ${linkedRecord.capsule.objectName.isNotEmpty ? linkedRecord.capsule.objectName : linkedRecord.id}'
+                            : '連携先: 未対応（payment/unmatched に保存）',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: linkedRecord != null
+                              ? Colors.teal.shade800
+                              : Colors.grey[700],
+                        ),
+                      ),
+                      if (linkedRecord != null)
+                        Text(
+                          '${linkedRecord.capsule.date} | 金額: ${linkedRecord.capsule.price}'
+                          '${row.matchReason.isNotEmpty ? " (${row.matchReason})" : ""}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                    ],
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: busy ? null : () => _selectOrderManually(index),
+                  icon: const Icon(Icons.link, size: 16),
+                  label: Text(linkedRecord != null ? '連携を変更' : '手動で連携'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}

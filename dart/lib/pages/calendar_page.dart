@@ -72,6 +72,11 @@ class _CalendarPageState extends State<CalendarPage> {
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         actions: [
           TextButton.icon(
+            onPressed: () => context.push('/passbook-upload'),
+            icon: const Icon(Icons.menu_book),
+            label: const Text('通帳照合'),
+          ),
+          TextButton.icon(
             onPressed: () {
               final targetDate =
                   DateFormat('yyyy-MM-dd').format(_selectedDay ?? _focusedDay);

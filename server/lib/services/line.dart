@@ -67,6 +67,55 @@ class LineNotifyService {
   String _safeValue(String? value) =>
       (value == null || value.isEmpty) ? ' ' : value;
 
+  /// 汎用的なテキストメッセージ送信メソッド（エラー通知等に使用）
+  Future<String> sendTextMessage({
+    required String text,
+    String? to,
+  }) async {
+    if (channelAccessToken.isEmpty) {
+      throw Exception('LINEの認証情報（環境変数）が不足しています。');
+    }
+    final destinationId = (to != null && to.isNotEmpty) ? to : targetUserId;
+    if (destinationId.isEmpty) {
+      throw Exception('LINEのターゲットユーザーIDが設定されていません。');
+    }
+
+    final body = {
+      "to": destinationId,
+      "messages": [
+        {
+          "type": "text",
+          "text": text,
+        }
+      ]
+    };
+
+    try {
+      final response = await http.post(
+        Uri.parse('https://api.line.me/v2/bot/message/push'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $channelAccessToken',
+        },
+        body: jsonEncode(body),
+      );
+
+      if (response.statusCode == 200) {
+        print('LINEテキスト通知が正常に送信されました。');
+      } else {
+        print('LINEテキスト送信エラー: ${response.statusCode} - ${response.body}');
+        await GASNotifyService.notifyErrorToGas(
+            "Faital Error in LineNotifyService.sendTextMessage : \n${response.statusCode}\n${response.body}");
+      }
+      return response.statusCode.toString();
+    } catch (e, stackTrace) {
+      print('LINEテキスト送信内でエラーが発生しました: $e');
+      await GASNotifyService.notifyErrorToGas(
+          "Faital Error in sendTextMessage: \n $e \n Stack: $stackTrace");
+      return "";
+    }
+  }
+
   /// 汎用的なFlex Message送信メソッド
   Future<String> sendFlexMessage({
     required String to,

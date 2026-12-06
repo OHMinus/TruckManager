@@ -10,16 +10,19 @@ import 'package:truck_manager/services/mail.dart';
 import 'package:truck_manager/services/spread_sheet.dart';
 import 'package:truck_manager/truck_manager.dart';
 import 'package:truck_manager/rentacar_workflow.dart';
+import 'package:truck_manager/payment_sync_workflow.dart';
 
 class App {
   final AppService _appService;
   final RentACarWorkflow _rentACarWorkflow;
+  final PaymentSyncWorkflow _paymentSyncWorkflow;
   final FirestoreService _firestore;
   final LineNotifyService _line;
 
   App(
     this._appService,
     this._rentACarWorkflow,
+    this._paymentSyncWorkflow,
     this._firestore,
     this._line,
   );
@@ -41,13 +44,23 @@ class App {
 
     final rentACarWorkflow =
         RentACarWorkflow(gmail, firestore, spreadsheet);
+    final paymentSyncWorkflow =
+        PaymentSyncWorkflow(gmail, firestore, line: line);
 
-    return App(appService, rentACarWorkflow, firestore, line);
+    return App(
+      appService,
+      rentACarWorkflow,
+      paymentSyncWorkflow,
+      firestore,
+      line,
+    );
   }
 
   // AppServiceのメソッドを呼び出す
   Future<void> runInvoiceSyncWorkflow() => _appService.runInvoiceSyncWorkflow();
   Future<void> runRentACarWorkflow() => _rentACarWorkflow.run();
+  Future<void> runPaymentSyncWorkflow({String? mailQuery}) =>
+      _paymentSyncWorkflow.run(mailQuery: mailQuery);
 
   /// Firestore 上の未送信（isLineSent == false）の OrderCapsule をまとめて LINE 送信する
   Future<void> sendUnsentOrders() async {
@@ -98,5 +111,6 @@ Future<void> main() async {
   final app = await App.create();
   //await app.runInvoiceSyncWorkflow();
   await app.runRentACarWorkflow();
+  await app.runPaymentSyncWorkflow();
   await app.sendUnsentOrders();
 }

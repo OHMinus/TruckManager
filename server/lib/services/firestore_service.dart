@@ -32,9 +32,16 @@ Future<void> saveDocument({
     required String docId,
     required Map<String, dynamic> data,
   }) async {
-    final parent = 'projects/$_project/databases/$_collection/documents';
+    final rootParent = 'projects/$_project/databases/$_collection/documents';
+    final normalizedCollection = collectionId.replaceAll(RegExp(r'^/+|/+$'), '');
+    final segments = normalizedCollection.split('/');
+    final leafCollectionId = segments.last;
+    final parentPath = segments.length > 1
+        ? '$rootParent/${segments.sublist(0, segments.length - 1).join('/')}'
+        : rootParent;
+
     final safeDocId = docId.replaceAll('/', '-');
-    final documentPath = '$collectionId/$safeDocId';
+    final documentPath = '$normalizedCollection/$safeDocId';
 
     final document = _createDocumentFromMap(data);
 
@@ -43,7 +50,7 @@ Future<void> saveDocument({
       // まずは更新 (patch) を試みる
       await _api.projects.databases.documents.patch(
         document,
-        '$parent/$documentPath',
+        '$rootParent/$documentPath',
         updateMask_fieldPaths: document.fields?.keys.toList(),
       );
     } catch (e) {
@@ -51,8 +58,8 @@ Future<void> saveDocument({
       if (e.toString().contains('404')) {
         await _api.projects.databases.documents.createDocument(
           document,
-          parent,
-          collectionId,
+          parentPath,
+          leafCollectionId,
           documentId: safeDocId, // 新規作成時はここでIDを指定
         );
       } else {
@@ -66,7 +73,7 @@ Future<void> saveDocument({
     historyData['updatedAt'] = DateTime.now().toUtc().toIso8601String();
     final historyDocument = _createDocumentFromMap(historyData);
 
-    final historyParentPath = '$parent/$collectionId/$safeDocId';
+    final historyParentPath = '$rootParent/$normalizedCollection/$safeDocId';
 
     await _api.projects.databases.documents.createDocument(
       historyDocument,

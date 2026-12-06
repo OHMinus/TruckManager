@@ -619,6 +619,31 @@ class _DetailPageState extends State<DetailPage> {
                   ),
                   _buildListTile(Icons.percent, 'Percentage', order.percentage),
                   _buildListTile(Icons.person, 'Reserver', order.reserver),
+                  if ((rawData['paidAt']?.toString() ?? '').isNotEmpty)
+                    _buildListTile(
+                      Icons.event_available,
+                      '入金日',
+                      rawData['paidAt'].toString(),
+                    ),
+                  if (rawData['paidAmount'] != null)
+                    _buildListTile(
+                      Icons.payments,
+                      '入金額',
+                      '¥${_yenFormat.format(_parseAmount(rawData['paidAmount']) ?? 0)}',
+                    ),
+                  if ((rawData['paidInstitution']?.toString() ?? '').isNotEmpty)
+                    _buildListTile(
+                      Icons.account_balance,
+                      '入金元',
+                      rawData['paidInstitution'].toString(),
+                    ),
+                  if ((rawData['matchedPaymentId']?.toString() ?? '')
+                      .isNotEmpty)
+                    _buildListTile(
+                      Icons.link,
+                      '入金照合ID',
+                      rawData['matchedPaymentId'].toString(),
+                    ),
                   if (order.isInvoice) ...[
                     if ((rawData['myCompany']?.toString() ?? '').isNotEmpty)
                       _buildListTile(

@@ -594,6 +594,175 @@ class FirestoreService {
     await batch.commit();
   }
 
+  /// 通帳照合用に全 OrderRecord を取得する（未払いを優先、日付降順）
+  Future<List<OrderRecord>> getAllOrdersForMatching() async {
+    try {
+      final snapshot = await _firestore.collection('orders').get();
+      final records = snapshot.docs.map((doc) {
+        final data = _normalizeDocData(doc.id, doc.data());
+        return OrderRecord(
+          id: doc.id,
+          capsule: OrderCapsule.fromJson(data),
+          raw: data,
+        );
+      }).toList();
+
+      records.sort((a, b) {
+        final aUnpaid = a.capsule.state == State.unpaid ? 0 : 1;
+        final bUnpaid = b.capsule.state == State.unpaid ? 0 : 1;
+        if (aUnpaid != bUnpaid) return aUnpaid.compareTo(bUnpaid);
+
+        final dateA = parseFlexibleDate(a.capsule.date);
+        final dateB = parseFlexibleDate(b.capsule.date);
+        if (dateA == null && dateB == null) return 0;
+        if (dateA == null) return 1;
+        if (dateB == null) return -1;
+        return dateB.compareTo(dateA);
+      });
+      return records;
+    } catch (e) {
+      print('🔥 Firestore GetAllOrdersForMatching Error: $e');
+      return [];
+    }
+  }
+
+  /// 重複判定用に既存の入金記録（payment/matched/records と payment/unmatched/records）を日付_金額キーで取得する
+  Future<Map<String, List<Map<String, dynamic>>>>
+      getExistingPaymentRecordsByKey() async {
+    final Map<String, List<Map<String, dynamic>>> byKey = {};
+
+    void addRecord(String date, int amount, Map<String, dynamic> info) {
+      if (date.isEmpty || amount <= 0) return;
+      final key = '${date}_$amount';
+      byKey.putIfAbsent(key, () => []).add(info);
+    }
+
+    Future<void> collectFrom(String path, String sourceLabel) async {
+      try {
+        final snap = await _firestore.collection(path).get();
+        for (final doc in snap.docs) {
+          final d = doc.data();
+          final date = d['depositDate']?.toString() ?? '';
+          final rawAmt = d['amount'];
+          final amount = rawAmt is num
+              ? rawAmt.toInt()
+              : int.tryParse(rawAmt?.toString() ?? '') ?? 0;
+          addRecord(date, amount, {
+            'id': doc.id,
+            'source': sourceLabel,
+            'institution': d['institution']?.toString() ?? '',
+            'orderId': d['orderId']?.toString() ?? '',
+            'orderObjectName': d['orderObjectName']?.toString() ?? '',
+            'reason': d['reason']?.toString() ?? '',
+          });
+        }
+      } catch (e) {
+        print('🔥 Firestore Read $path Error: $e');
+      }
+    }
+
+    await collectFrom('payment/matched/records', 'matched');
+    await collectFrom('payment/unmatched/records', 'unmatched');
+
+    return byKey;
+  }
+
+  /// 通帳明細と注文を 1対1 で確定し、orders と payment/matched/records を更新する
+  Future<void> savePassbookMatch({
+    required OrderRecord order,
+    required String depositDate,
+    required int amount,
+    required String description,
+    required String reason,
+    required bool isManual,
+    String? passbookImageUrl,
+  }) async {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final matchedRef = _firestore.collection('payment/matched/records').doc();
+    final matchedDocId = matchedRef.id;
+    final matchedDocPath = 'payment/matched/records/$matchedDocId';
+
+    final batch = _firestore.batch();
+
+    final orderRef = _firestore.collection('orders').doc(order.id);
+    batch.set(
+      orderRef,
+      {
+        'state': State.paid.name,
+        'percentage': '100%',
+        'paidAt': depositDate,
+        'paidAmount': amount,
+        'paidInstitution': description,
+        'paymentMatchReason': reason,
+        'matchedPaymentId': matchedDocId,
+        'matchedPaymentPath': matchedDocPath,
+        'isLineSent': false,
+        'lastUpdated': nowIso,
+      },
+      SetOptions(merge: true),
+    );
+
+    if (order.capsule.isInvoice && order.capsule.parentOrderId.isNotEmpty) {
+      final parentRef =
+          _firestore.collection('orders').doc(order.capsule.parentOrderId);
+      final parentSnap = await parentRef.get();
+      if (parentSnap.exists) {
+        batch.set(
+          parentRef,
+          {
+            'lastPaidInvoiceId': order.id,
+            'lastInvoicePaidAt': depositDate,
+            'lastUpdated': nowIso,
+          },
+          SetOptions(merge: true),
+        );
+      }
+    }
+
+    batch.set(matchedRef, {
+      'orderId': order.id,
+      'orderObjectName': order.capsule.objectName,
+      'orderDate': order.capsule.date,
+      'orderPrice': order.capsule.price,
+      'depositDate': depositDate,
+      'amount': amount,
+      'institution': description,
+      'confidence': isManual ? 'manual' : 'high',
+      'confidenceScore': isManual ? '1.0' : '0.9',
+      'reason': reason,
+      'source': 'passbook',
+      'matchedAt': nowIso,
+      if (passbookImageUrl != null && passbookImageUrl.isNotEmpty)
+        'passbookImageUrl': passbookImageUrl,
+    });
+
+    await batch.commit();
+  }
+
+  /// 未対応の通帳明細を payment/unmatched/records に保存する
+  Future<void> savePassbookUnmatched({
+    required String depositDate,
+    required int amount,
+    required String description,
+    required String type,
+    required String reason,
+    String? passbookImageUrl,
+  }) async {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    await _firestore.collection('payment/unmatched/records').add({
+      'depositDate': depositDate,
+      'amount': amount,
+      'institution': description,
+      'type': type,
+      'reason': reason,
+      'source': 'passbook',
+      'status': 'unmatched',
+      'createdAt': nowIso,
+      if (passbookImageUrl != null && passbookImageUrl.isNotEmpty)
+        'passbookImageUrl': passbookImageUrl,
+    });
+  }
+
   // 新規ドキュメントとしてデータを追加する（ID自動生成）
   Future<void> addOrder(Map<String, dynamic> orderData,String collectionName) async {
     try {
