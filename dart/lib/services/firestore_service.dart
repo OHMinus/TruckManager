@@ -773,6 +773,73 @@ class FirestoreService {
     });
   }
 
+  /// payment/matched/records の一覧を新しい順で取得する
+  Future<List<Map<String, dynamic>>> getPaymentMatchedRecords() async {
+    try {
+      final snap = await _firestore.collection('payment/matched/records').get();
+      final list = snap.docs.map((doc) {
+        final data = Map<String, dynamic>.from(doc.data());
+        data['id'] = doc.id;
+        return data;
+      }).toList();
+      list.sort((a, b) {
+        final dateA = a['depositDate']?.toString() ?? '';
+        final dateB = b['depositDate']?.toString() ?? '';
+        return dateB.compareTo(dateA);
+      });
+      return list;
+    } catch (e) {
+      print('🔥 Firestore GetMatchedRecords Error: $e');
+      return [];
+    }
+  }
+
+  /// payment/unmatched/records の一覧を新しい順で取得する
+  Future<List<Map<String, dynamic>>> getPaymentUnmatchedRecords() async {
+    try {
+      final snap =
+          await _firestore.collection('payment/unmatched/records').get();
+      final list = snap.docs.map((doc) {
+        final data = Map<String, dynamic>.from(doc.data());
+        data['id'] = doc.id;
+        return data;
+      }).toList();
+      list.sort((a, b) {
+        final dateA = a['depositDate']?.toString() ?? '';
+        final dateB = b['depositDate']?.toString() ?? '';
+        return dateB.compareTo(dateA);
+      });
+      return list;
+    } catch (e) {
+      print('🔥 Firestore GetUnmatchedRecords Error: $e');
+      return [];
+    }
+  }
+
+  /// 未対応の入金記録を手動で注文へ紐づけ、matched へ移行する
+  Future<void> promoteUnmatchedPaymentToOrder({
+    required String unmatchedDocId,
+    required OrderRecord order,
+    required String depositDate,
+    required int amount,
+    required String institution,
+    String? passbookImageUrl,
+  }) async {
+    await savePassbookMatch(
+      order: order,
+      depositDate: depositDate,
+      amount: amount,
+      description: institution,
+      reason: '支払い履歴から手動で紐づけ',
+      isManual: true,
+      passbookImageUrl: passbookImageUrl,
+    );
+    await _firestore
+        .collection('payment/unmatched/records')
+        .doc(unmatchedDocId)
+        .delete();
+  }
+
   // 新規ドキュメントとしてデータを追加する（ID自動生成）
   Future<void> addOrder(Map<String, dynamic> orderData,String collectionName) async {
     try {

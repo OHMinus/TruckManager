@@ -132,13 +132,20 @@ class _CalendarPageState extends State<CalendarPage> {
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  '¥${_yenFormat.format(_unpaidTotalAmount)}',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.red.shade700,
+                Expanded(
+                  child: Text(
+                    '¥${_yenFormat.format(_unpaidTotalAmount)}',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.red.shade700,
+                    ),
                   ),
+                ),
+                TextButton.icon(
+                  onPressed: () => context.push('/payment-history'),
+                  icon: const Icon(Icons.history, size: 18),
+                  label: const Text('支払い履歴'),
                 ),
               ],
             ),

@@ -5,6 +5,7 @@ import 'pages/calendar_page.dart';
 import 'pages/detail_page.dart';
 import 'pages/invoice_uploader.dart';
 import 'pages/passbook_uploader.dart';
+import 'pages/payment_history_page.dart';
 import 'pages/truck_order_form.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -79,6 +80,12 @@ final GoRouter _router = GoRouter(
           path: 'passbook-upload',
           builder: (BuildContext context, GoRouterState state) {
             return const PassbookUploaderPage();
+          },
+        ),
+        GoRoute(
+          path: 'payment-history',
+          builder: (BuildContext context, GoRouterState state) {
+            return const PaymentHistoryPage();
           },
         ),
       ],
