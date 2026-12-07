@@ -14,6 +14,7 @@ class CalendarPage extends StatefulWidget {
 
 class _CalendarPageState extends State<CalendarPage> {
   final FirestoreService _firestoreService = FirestoreService();
+  final NumberFormat _yenFormat = NumberFormat('#,###');
 
   CalendarFormat _calendarFormat = CalendarFormat.month;
   DateTime _focusedDay = DateTime.now();
@@ -21,6 +22,8 @@ class _CalendarPageState extends State<CalendarPage> {
 
   Map<DateTime, List<model.OrderCapsule>> _groupedOrders = {};
   List<model.OrderCapsule> _selectedEvents = [];
+  int _unpaidTotalAmount = 0;
+  Map<model.State, int> _stateCounts = {};
 
   @override
   void initState() {
@@ -33,6 +36,7 @@ class _CalendarPageState extends State<CalendarPage> {
           setState(() {
             _groupedOrders = _groupOrdersByDate(orders);
             _selectedEvents = _getEventsForDay(_selectedDay!);
+            _recalculateSummary(orders);
           });
         }
       },
@@ -40,6 +44,27 @@ class _CalendarPageState extends State<CalendarPage> {
         debugPrint('🔥 Firestore Stream Error: $error');
       },
     );
+  }
+
+  void _recalculateSummary(List<model.OrderCapsule> orders) {
+    int unpaidSum = 0;
+    final counts = <model.State, int>{
+      for (final s in model.State.values) s: 0,
+    };
+
+    for (final order in orders) {
+      counts[order.state] = (counts[order.state] ?? 0) + 1;
+      if (order.state == model.State.unpaid) {
+        final cleaned = order.price.replaceAll(RegExp(r'[^0-9\-]'), '');
+        final amount = int.tryParse(cleaned);
+        if (amount != null && amount > 0) {
+          unpaidSum += amount;
+        }
+      }
+    }
+
+    _unpaidTotalAmount = unpaidSum;
+    _stateCounts = counts;
   }
 
   Map<DateTime, List<model.OrderCapsule>> _groupOrdersByDate(List<model.OrderCapsule> orders) {
@@ -62,6 +87,92 @@ class _CalendarPageState extends State<CalendarPage> {
   List<model.OrderCapsule> _getEventsForDay(DateTime day) {
     DateTime normalizedDay = DateTime.utc(day.year, day.month, day.day);
     return _groupedOrders[normalizedDay] ?? [];
+  }
+
+  Widget _buildDashboardSummaryCard() {
+    final displayStates = [
+      model.State.reserved,
+      model.State.outset,
+      model.State.unpaid,
+      model.State.paid,
+      if ((_stateCounts[model.State.unknown] ?? 0) > 0) model.State.unknown,
+    ];
+
+    Color colorForState(model.State state) {
+      switch (state) {
+        case model.State.reserved:
+          return Colors.blue;
+        case model.State.outset:
+          return Colors.orange;
+        case model.State.unpaid:
+          return Colors.red;
+        case model.State.paid:
+          return Colors.green;
+        case model.State.unknown:
+          return Colors.grey;
+      }
+    }
+
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.payments_outlined,
+                    size: 20, color: Colors.red.shade700),
+                const SizedBox(width: 6),
+                const Text(
+                  '未払金合計:',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '¥${_yenFormat.format(_unpaidTotalAmount)}',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.red.shade700,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: displayStates.map((s) {
+                final count = _stateCounts[s] ?? 0;
+                final color = colorForState(s);
+                final label = model.StateJp[s] ?? s.name;
+                return Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: color.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: color.withOpacity(0.4)),
+                  ),
+                  child: Text(
+                    '$label: $count件',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: color,
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -114,6 +225,7 @@ class _CalendarPageState extends State<CalendarPage> {
       ),
       body: Column(
         children: [
+          _buildDashboardSummaryCard(),
           TableCalendar<model.OrderCapsule>(
             firstDay: DateTime.utc(2020, 1, 1),
             lastDay: DateTime.utc(2030, 12, 31),
