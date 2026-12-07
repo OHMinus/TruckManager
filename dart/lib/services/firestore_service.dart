@@ -395,17 +395,12 @@ class FirestoreService {
 
     await batch.commit();
     await _recordOrderHistory(
-      order.id,
+      invoiceId,
       {
-        'state': State.paid.name,
-        'percentage': '100%',
-        'paidAt': depositDate,
-        'paidAmount': amount,
-        'paidInstitution': description,
-        'paymentMatchReason': reason,
-        'matchedPaymentId': matchedDocId,
+        'parentOrderId': trimmedNew,
+        'relatedOrderId': trimmedNew,
       },
-      action: isManual ? '通帳照合（手動連携）' : '通帳照合（AI自動連携）',
+      action: trimmedNew.isEmpty ? 'トラック予約との連携を解除' : 'トラック予約と連携',
     );
   }
 
@@ -692,19 +687,6 @@ class FirestoreService {
 
     batch.delete(_firestore.collection('orders').doc(orderId));
     await batch.commit();
-    await _recordOrderHistory(
-      order.id,
-      {
-        'state': State.paid.name,
-        'percentage': '100%',
-        'paidAt': depositDate,
-        'paidAmount': amount,
-        'paidInstitution': description,
-        'paymentMatchReason': reason,
-        'matchedPaymentId': matchedDocId,
-      },
-      action: isManual ? '通帳照合（手動連携）' : '通帳照合（AI自動連携）',
-    );
   }
 
   /// 通帳照合用に全 OrderRecord を取得する（未払いを優先、日付降順）
@@ -932,24 +914,45 @@ class FirestoreService {
     }
   }
 
-  /// 未対応の入金記録を手動で注文へ紐づけ、matched へ移行する
-  Future<void> promoteUnmatchedPaymentToOrder({
+  /// 未照合（payment/unmatched/records）の件数をリアルタイムで取得する
+  Stream<int> getUnmatchedPaymentCountStream() {
+    try {
+      return _firestore
+          .collection('payment/unmatched/records')
+          .snapshots()
+          .map((snap) => snap.docs.length);
+    } catch (e) {
+      print('🔥 Firestore Unmatched Count Stream Error: $e');
+      return Stream.value(0);
+    }
+  }
+
+  /// 未対応の入金記録を手動で1つまたは複数の注文へ紐づけ、matched へ移行する
+  Future<void> promoteUnmatchedPaymentToOrders({
     required String unmatchedDocId,
-    required OrderRecord order,
+    required List<OrderRecord> orders,
     required String depositDate,
     required int amount,
     required String institution,
     String? passbookImageUrl,
   }) async {
-    await savePassbookMatch(
-      order: order,
-      depositDate: depositDate,
-      amount: amount,
-      description: institution,
-      reason: '支払い履歴から手動で紐づけ',
-      isManual: true,
-      passbookImageUrl: passbookImageUrl,
-    );
+    if (orders.isEmpty) return;
+
+    final reason = orders.length > 1
+        ? '支払い履歴から手動で複数紐づけ (${orders.length}件)'
+        : '支払い履歴から手動で紐づけ';
+
+    for (final order in orders) {
+      await savePassbookMatch(
+        order: order,
+        depositDate: depositDate,
+        amount: amount,
+        description: institution,
+        reason: reason,
+        isManual: true,
+        passbookImageUrl: passbookImageUrl,
+      );
+    }
     await _firestore
         .collection('payment/unmatched/records')
         .doc(unmatchedDocId)

@@ -23,6 +23,7 @@ class _CalendarPageState extends State<CalendarPage> {
   Map<DateTime, List<model.OrderCapsule>> _groupedOrders = {};
   List<model.OrderCapsule> _selectedEvents = [];
   int _unpaidTotalAmount = 0;
+  int _unmatchedPaymentCount = 0;
   Map<model.State, int> _stateCounts = {};
 
   @override
@@ -42,6 +43,19 @@ class _CalendarPageState extends State<CalendarPage> {
       },
       onError: (error, stackTrace) {
         debugPrint('🔥 Firestore Stream Error: $error');
+      },
+    );
+
+    _firestoreService.getUnmatchedPaymentCountStream().listen(
+      (count) {
+        if (mounted) {
+          setState(() {
+            _unmatchedPaymentCount = count;
+          });
+        }
+      },
+      onError: (error, stackTrace) {
+        debugPrint('🔥 Firestore Unmatched Count Error: $error');
       },
     );
   }
@@ -153,28 +167,52 @@ class _CalendarPageState extends State<CalendarPage> {
             Wrap(
               spacing: 8,
               runSpacing: 6,
-              children: displayStates.map((s) {
-                final count = _stateCounts[s] ?? 0;
-                final color = colorForState(s);
-                final label = model.StateJp[s] ?? s.name;
-                return Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: color.withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: color.withOpacity(0.4)),
-                  ),
-                  child: Text(
-                    '$label: $count件',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: color,
+              children: [
+                ...displayStates.map((s) {
+                  final count = _stateCounts[s] ?? 0;
+                  final color = colorForState(s);
+                  final label = model.StateJp[s] ?? s.name;
+                  return Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: color.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: color.withOpacity(0.4)),
+                    ),
+                    child: Text(
+                      '$label: $count件',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: color,
+                      ),
+                    ),
+                  );
+                }),
+                InkWell(
+                  onTap: () => context.push('/payment-history'),
+                  borderRadius: BorderRadius.circular(16),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.deepPurple.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(16),
+                      border:
+                          Border.all(color: Colors.deepPurple.withOpacity(0.4)),
+                    ),
+                    child: Text(
+                      '未照合: $_unmatchedPaymentCount件',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.deepPurple,
+                      ),
                     ),
                   ),
-                );
-              }).toList(),
+                ),
+              ],
             ),
           ],
         ),

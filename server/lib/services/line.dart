@@ -75,7 +75,8 @@ class LineNotifyService {
     if (channelAccessToken.isEmpty) {
       throw Exception('LINEの認証情報（環境変数）が不足しています。');
     }
-    final destinationId = (to != null && to.isNotEmpty) ? to : targetUserId;
+    final destinationId =
+        (to != null && to.isNotEmpty) ? to : getTargetIdForState(State.unpaid);
     if (destinationId.isEmpty) {
       throw Exception('LINEのターゲットユーザーIDが設定されていません。');
     }

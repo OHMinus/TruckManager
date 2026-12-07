@@ -23,7 +23,7 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
   List<Map<String, dynamic>> _matched = [];
   List<Map<String, dynamic>> _unmatched = [];
   List<OrderRecord> _allOrders = [];
-  List<OrderRecord> _paidOrders = [];
+  List<OrderRecord> _unpaidOrders = [];
 
   @override
   void initState() {
@@ -48,15 +48,15 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
     if (!mounted) return;
 
     final allOrders = results[2] as List<OrderRecord>;
-    final paidOrders = allOrders
-        .where((o) => o.capsule.state == model.State.paid)
+    final unpaidOrders = allOrders
+        .where((o) => o.capsule.state == model.State.unpaid)
         .toList();
 
     setState(() {
       _matched = results[0] as List<Map<String, dynamic>>;
       _unmatched = results[1] as List<Map<String, dynamic>>;
       _allOrders = allOrders;
-      _paidOrders = paidOrders;
+      _unpaidOrders = unpaidOrders;
       _isLoading = false;
     });
   }
@@ -85,60 +85,105 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
     final institution = record['institution']?.toString() ?? '';
     final passbookImageUrl = record['passbookImageUrl']?.toString();
 
-    final selectedOrder = await showDialog<OrderRecord>(
+    final selectedOrders = await showDialog<List<OrderRecord>>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('未対応の入金を注文に紐づける'),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '入金日: $depositDate / ¥${_yenFormat.format(amount)}\n$institution',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                const Divider(),
-                if (_allOrders.isEmpty)
-                  const Text('紐づけ可能な注文がありません。')
-                else
-                  ..._allOrders.map((rec) {
-                    final title = rec.capsule.objectName.isNotEmpty
-                        ? rec.capsule.objectName
-                        : rec.id;
-                    final stateLabel =
-                        model.StateJp[rec.capsule.state] ?? rec.capsule.state.name;
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(title),
-                      subtitle: Text(
-                        '${rec.capsule.date} | 金額: ${rec.capsule.price} | $stateLabel',
+      builder: (dialogContext) {
+        final selectedIds = <String>{};
+        return StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('未照合の入金を注文に紐づける（複数可）'),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '入金日: $depositDate / ¥${_yenFormat.format(amount)}\n$institution',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '選択中: ${selectedIds.length}件',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.teal.shade800,
+                        fontWeight: FontWeight.bold,
                       ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => Navigator.of(dialogContext).pop(rec),
-                    );
-                  }),
-              ],
+                    ),
+                    const Divider(),
+                    if (_allOrders.isEmpty)
+                      const Text('紐づけ可能な注文がありません。')
+                    else
+                      ..._allOrders.map((rec) {
+                        final title = rec.capsule.objectName.isNotEmpty
+                            ? rec.capsule.objectName
+                            : rec.id;
+                        final stateLabel = model.StateJp[rec.capsule.state] ??
+                            rec.capsule.state.name;
+                        final typeLabel =
+                            rec.capsule.isInvoice ? '請求書' : 'トラック';
+                        return CheckboxListTile(
+                          value: selectedIds.contains(rec.id),
+                          onChanged: (checked) {
+                            setDialogState(() {
+                              if (checked == true) {
+                                selectedIds.add(rec.id);
+                              } else {
+                                selectedIds.remove(rec.id);
+                              }
+                            });
+                          },
+                          title: Text(
+                            '[$typeLabel] $title',
+                            style: TextStyle(
+                              fontWeight: rec.capsule.state == model.State.unpaid
+                                  ? FontWeight.bold
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                          subtitle: Text(
+                            '${rec.capsule.date} | 金額: ${rec.capsule.price} | $stateLabel',
+                          ),
+                          controlAffinity: ListTileControlAffinity.leading,
+                          dense: true,
+                        );
+                      }),
+                  ],
+                ),
+              ),
             ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('キャンセル'),
+              ),
+              ElevatedButton(
+                onPressed: selectedIds.isEmpty
+                    ? null
+                    : () {
+                        final chosen = _allOrders
+                            .where((o) => selectedIds.contains(o.id))
+                            .toList();
+                        Navigator.of(dialogContext).pop(chosen);
+                      },
+                child: const Text('紐づけて確定'),
+              ),
+            ],
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('キャンセル'),
-          ),
-        ],
-      ),
+        );
+      },
     );
 
-    if (selectedOrder == null || docId.isEmpty) return;
+    if (selectedOrders == null || selectedOrders.isEmpty || docId.isEmpty) {
+      return;
+    }
 
     try {
-      await _firestoreService.promoteUnmatchedPaymentToOrder(
+      await _firestoreService.promoteUnmatchedPaymentToOrders(
         unmatchedDocId: docId,
-        order: selectedOrder,
+        orders: selectedOrders,
         depositDate: depositDate,
         amount: amount,
         institution: institution,
@@ -146,8 +191,10 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('注文を支払済みに更新し、照合済み履歴へ移動しました。'),
+        SnackBar(
+          content: Text(
+            '${selectedOrders.length}件の注文を支払済みに更新し、照合済み履歴へ移動しました。',
+          ),
           backgroundColor: Colors.green,
         ),
       );
@@ -165,13 +212,13 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
 
   @override
   Widget build(BuildContext context) {
+    final unpaidTotal = _unpaidOrders.fold<int>(
+      0,
+      (sum, o) => sum + _parseAmount(o.capsule.price),
+    );
     final matchedTotal = _matched.fold<int>(
       0,
       (sum, item) => sum + _parseAmount(item['amount']),
-    );
-    final paidOrdersTotal = _paidOrders.fold<int>(
-      0,
-      (sum, o) => sum + _parseAmount(o.raw['paidAmount'] ?? o.capsule.price),
     );
 
     return Scaffold(
@@ -192,9 +239,9 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
         bottom: TabBar(
           controller: _tabController,
           tabs: [
+            Tab(text: '未払い (${_unpaidOrders.length})'),
+            Tab(text: '未照合 (${_unmatched.length})'),
             Tab(text: '照合済み (${_matched.length})'),
-            Tab(text: '未対応 (${_unmatched.length})'),
-            Tab(text: '支払済み注文 (${_paidOrders.length})'),
           ],
         ),
       ),
@@ -208,6 +255,26 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
                     padding: const EdgeInsets.all(12),
                     child: Row(
                       children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                '未払金合計',
+                                style: TextStyle(
+                                    fontSize: 12, color: Colors.black54),
+                              ),
+                              Text(
+                                '¥${_yenFormat.format(unpaidTotal)}',
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.red.shade700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -228,26 +295,6 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
                             ],
                           ),
                         ),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                '支払済み注文合計',
-                                style: TextStyle(
-                                    fontSize: 12, color: Colors.black54),
-                              ),
-                              Text(
-                                '¥${_yenFormat.format(paidOrdersTotal)}',
-                                style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.green.shade800,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
                       ],
                     ),
                   ),
@@ -256,9 +303,9 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
                   child: TabBarView(
                     controller: _tabController,
                     children: [
-                      _buildMatchedList(),
+                      _buildUnpaidOrdersList(),
                       _buildUnmatchedList(),
-                      _buildPaidOrdersList(),
+                      _buildMatchedList(),
                     ],
                   ),
                 ),
@@ -267,59 +314,60 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
     );
   }
 
-  Widget _buildMatchedList() {
-    if (_matched.isEmpty) {
-      return const Center(child: Text('照合済みの支払い履歴はありません。'));
+  Widget _buildUnpaidOrdersList() {
+    if (_unpaidOrders.isEmpty) {
+      return const Center(child: Text('未払いの注文はありません。'));
     }
     return ListView.builder(
       padding: const EdgeInsets.all(12),
-      itemCount: _matched.length,
+      itemCount: _unpaidOrders.length,
       itemBuilder: (context, index) {
-        final item = _matched[index];
-        final amount = _parseAmount(item['amount']);
-        final depositDate = item['depositDate']?.toString() ?? '-';
-        final institution = item['institution']?.toString() ?? '';
-        final orderId = item['orderId']?.toString() ?? '';
-        final orderName = item['orderObjectName']?.toString() ?? orderId;
-        final reason = item['reason']?.toString() ?? '';
-        final source = item['source']?.toString() ?? 'email';
-        final passbookImageUrl = item['passbookImageUrl']?.toString() ?? '';
+        final rec = _unpaidOrders[index];
+        final amount = _parseAmount(rec.capsule.price);
+        final title = rec.capsule.objectName.isNotEmpty
+            ? rec.capsule.objectName
+            : rec.id;
 
         return Card(
           margin: const EdgeInsets.only(bottom: 10),
           child: ListTile(
             leading: CircleAvatar(
-              backgroundColor: Colors.teal.shade100,
+              backgroundColor: Colors.red.shade100,
               child: Icon(
-                source == 'passbook' ? Icons.menu_book : Icons.mail_outline,
-                color: Colors.teal.shade900,
+                rec.capsule.isInvoice
+                    ? Icons.receipt_long
+                    : Icons.local_shipping,
+                color: Colors.red.shade800,
               ),
             ),
             title: Text(
-              '$depositDate   ¥${_yenFormat.format(amount)}',
-              style: const TextStyle(fontWeight: FontWeight.bold),
+              title,
+              style: const TextStyle(fontWeight: FontWeight.w600),
             ),
             subtitle: Text(
-              '対象: $orderName'
-              '${institution.isNotEmpty ? "\n入金元/摘要: $institution" : ""}'
-              '${reason.isNotEmpty ? "\n理由: $reason" : ""}',
+              '日付: ${rec.capsule.date.isNotEmpty ? rec.capsule.date : "-"}'
+              ' | ${rec.capsule.isInvoice ? "請求書" : "トラック予約"}',
             ),
-            isThreeLine: true,
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (passbookImageUrl.isNotEmpty)
-                  IconButton(
-                    icon: const Icon(Icons.image_outlined),
-                    tooltip: '通帳画像を開く',
-                    onPressed: () => _launchUrl(passbookImageUrl),
+                Text(
+                  amount > 0
+                      ? '¥${_yenFormat.format(amount)}'
+                      : (rec.capsule.price.isNotEmpty
+                          ? rec.capsule.price
+                          : '-'),
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                    color: Colors.red.shade700,
                   ),
-                if (orderId.isNotEmpty) const Icon(Icons.chevron_right),
+                ),
+                const SizedBox(width: 4),
+                const Icon(Icons.chevron_right),
               ],
             ),
-            onTap: orderId.isNotEmpty
-                ? () => context.push('/order/$orderId')
-                : null,
+            onTap: () => context.push('/order/${rec.id}'),
           ),
         );
       },
@@ -328,7 +376,7 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
 
   Widget _buildUnmatchedList() {
     if (_unmatched.isEmpty) {
-      return const Center(child: Text('未対応の入金記録はありません。'));
+      return const Center(child: Text('未照合の入金記録はありません。'));
     }
     return ListView.builder(
       padding: const EdgeInsets.all(12),
@@ -391,58 +439,59 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
     );
   }
 
-  Widget _buildPaidOrdersList() {
-    if (_paidOrders.isEmpty) {
-      return const Center(child: Text('支払済みの注文はありません。'));
+  Widget _buildMatchedList() {
+    if (_matched.isEmpty) {
+      return const Center(child: Text('照合済みの支払い履歴はありません。'));
     }
     return ListView.builder(
       padding: const EdgeInsets.all(12),
-      itemCount: _paidOrders.length,
+      itemCount: _matched.length,
       itemBuilder: (context, index) {
-        final rec = _paidOrders[index];
-        final amount = _parseAmount(rec.raw['paidAmount'] ?? rec.capsule.price);
-        final paidDate = rec.raw['paidAt']?.toString() ??
-            rec.raw['receiptDate']?.toString() ??
-            rec.capsule.date;
-        final title = rec.capsule.objectName.isNotEmpty
-            ? rec.capsule.objectName
-            : rec.id;
+        final item = _matched[index];
+        final amount = _parseAmount(item['amount']);
+        final depositDate = item['depositDate']?.toString() ?? '-';
+        final institution = item['institution']?.toString() ?? '';
+        final orderId = item['orderId']?.toString() ?? '';
+        final orderName = item['orderObjectName']?.toString() ?? orderId;
+        final reason = item['reason']?.toString() ?? '';
+        final source = item['source']?.toString() ?? 'email';
+        final passbookImageUrl = item['passbookImageUrl']?.toString() ?? '';
 
         return Card(
           margin: const EdgeInsets.only(bottom: 10),
           child: ListTile(
             leading: CircleAvatar(
-              backgroundColor: Colors.green.shade100,
+              backgroundColor: Colors.teal.shade100,
               child: Icon(
-                rec.capsule.isInvoice
-                    ? Icons.receipt_long
-                    : Icons.local_shipping,
-                color: Colors.green.shade800,
+                source == 'passbook' ? Icons.menu_book : Icons.mail_outline,
+                color: Colors.teal.shade900,
               ),
             ),
             title: Text(
-              title,
-              style: const TextStyle(fontWeight: FontWeight.w600),
+              '$depositDate   ¥${_yenFormat.format(amount)}',
+              style: const TextStyle(fontWeight: FontWeight.bold),
             ),
             subtitle: Text(
-              '支払/入金日: ${paidDate.isNotEmpty ? paidDate : "-"}'
-              ' | ${rec.capsule.isInvoice ? "請求書" : "トラック予約"}',
+              '対象: $orderName'
+              '${institution.isNotEmpty ? "\n入金元/摘要: $institution" : ""}'
+              '${reason.isNotEmpty ? "\n理由: $reason" : ""}',
             ),
+            isThreeLine: true,
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  '¥${_yenFormat.format(amount)}',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 15,
+                if (passbookImageUrl.isNotEmpty)
+                  IconButton(
+                    icon: const Icon(Icons.image_outlined),
+                    tooltip: '通帳画像を開く',
+                    onPressed: () => _launchUrl(passbookImageUrl),
                   ),
-                ),
-                const SizedBox(width: 4),
-                const Icon(Icons.chevron_right),
+                if (orderId.isNotEmpty) const Icon(Icons.chevron_right),
               ],
             ),
-            onTap: () => context.push('/order/${rec.id}'),
+            onTap: orderId.isNotEmpty
+                ? () => context.push('/order/$orderId')
+                : null,
           ),
         );
       },

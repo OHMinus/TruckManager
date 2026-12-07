@@ -14,7 +14,7 @@ class _PassbookRowItem {
   List<Map<String, dynamic>> dbDuplicates;
   bool hasInImageDuplicate;
   bool skipAsDuplicate;
-  String? selectedOrderId;
+  List<String> selectedOrderIds;
   String matchReason;
   bool isManualLink;
 
@@ -23,10 +23,10 @@ class _PassbookRowItem {
     this.dbDuplicates = const [],
     this.hasInImageDuplicate = false,
     this.skipAsDuplicate = false,
-    this.selectedOrderId,
+    List<String>? selectedOrderIds,
     this.matchReason = '',
     this.isManualLink = false,
-  });
+  }) : selectedOrderIds = List<String>.from(selectedOrderIds ?? const []);
 
   bool get hasAnyDuplicate => dbDuplicates.isNotEmpty || hasInImageDuplicate;
 }
@@ -213,9 +213,9 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
     // 手動で既に選択済みの注文は優先保護
     for (var i = 0; i < _rows.length; i++) {
       final row = _rows[i];
-      if (row.isManualLink && row.selectedOrderId != null) {
+      if (row.isManualLink && row.selectedOrderIds.isNotEmpty) {
         usedEntries.add(i);
-        usedOrders.add(row.selectedOrderId!);
+        usedOrders.addAll(row.selectedOrderIds);
       }
     }
 
@@ -227,7 +227,8 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
             usedOrders.contains(s.orderId)) {
           continue;
         }
-        row.selectedOrderId = s.orderId;
+        // AI 自動照合は 1対1 のみ
+        row.selectedOrderIds = [s.orderId];
         row.matchReason = s.reason;
         row.isManualLink = false;
         usedEntries.add(s.entryIndex);
@@ -238,16 +239,15 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
 
   Future<void> _selectOrderManually(int rowIndex) async {
     final row = _rows[rowIndex];
-    final currentOrderId = row.selectedOrderId ?? '';
 
-    final chosen = await showDialog<String>(
+    final chosen = await showDialog<List<String>>(
       context: context,
       builder: (dialogContext) {
-        String tempSelected = currentOrderId;
+        final tempSelected = Set<String>.from(row.selectedOrderIds);
         return StatefulBuilder(
           builder: (context, setDialogState) {
             return AlertDialog(
-              title: const Text('連携する注文を選択（1対1）'),
+              title: const Text('支払先を選択（手動時は複数可）'),
               content: SizedBox(
                 width: double.maxFinite,
                 child: SingleChildScrollView(
@@ -262,21 +262,31 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
                           fontSize: 13,
                         ),
                       ),
-                      const SizedBox(height: 8),
-                      RadioListTile<String>(
-                        value: '',
-                        groupValue: tempSelected,
-                        onChanged: (val) =>
-                            setDialogState(() => tempSelected = val ?? ''),
-                        title: const Text('連携しない（未対応として記録）'),
-                        dense: true,
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Text(
+                            '選択中: ${tempSelected.length}件',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.teal.shade800,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const Spacer(),
+                          TextButton(
+                            onPressed: () =>
+                                setDialogState(() => tempSelected.clear()),
+                            child: const Text('すべて解除（未照合）'),
+                          ),
+                        ],
                       ),
                       const Divider(),
                       ..._allOrders.map((rec) {
                         final assignedIndex = _rows.indexWhere((r) =>
                             r != row &&
                             !r.skipAsDuplicate &&
-                            r.selectedOrderId == rec.id);
+                            r.selectedOrderIds.contains(rec.id));
                         final isTakenElsewhere = assignedIndex >= 0;
                         final title = rec.capsule.objectName.isNotEmpty
                             ? rec.capsule.objectName
@@ -287,11 +297,17 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
                         final typeLabel =
                             rec.capsule.isInvoice ? '請求書' : 'トラック';
 
-                        return RadioListTile<String>(
-                          value: rec.id,
-                          groupValue: tempSelected,
-                          onChanged: (val) =>
-                              setDialogState(() => tempSelected = val ?? ''),
+                        return CheckboxListTile(
+                          value: tempSelected.contains(rec.id),
+                          onChanged: (checked) {
+                            setDialogState(() {
+                              if (checked == true) {
+                                tempSelected.add(rec.id);
+                              } else {
+                                tempSelected.remove(rec.id);
+                              }
+                            });
+                          },
                           title: Text(
                             '[$typeLabel] $title${isTakenElsewhere ? " (他の行に割当中)" : ""}',
                             style: TextStyle(
@@ -303,6 +319,7 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
                           subtitle: Text(
                             '日付: ${rec.capsule.date} | 金額: ${rec.capsule.price} | $stateLabel',
                           ),
+                          controlAffinity: ListTileControlAffinity.leading,
                           dense: true,
                         );
                       }),
@@ -317,7 +334,7 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
                 ),
                 ElevatedButton(
                   onPressed: () =>
-                      Navigator.of(dialogContext).pop(tempSelected),
+                      Navigator.of(dialogContext).pop(tempSelected.toList()),
                   child: const Text('決定'),
                 ),
               ],
@@ -331,20 +348,24 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
 
     setState(() {
       if (chosen.isEmpty) {
-        row.selectedOrderId = null;
+        row.selectedOrderIds = [];
         row.matchReason = '';
         row.isManualLink = true;
       } else {
-        // 1対1保証：同じ注文が他の行に割り当てられていれば解除する
+        // 他の行に割り当てられていた場合は重複を防ぐため解除
         for (var i = 0; i < _rows.length; i++) {
-          if (i != rowIndex && _rows[i].selectedOrderId == chosen) {
-            _rows[i].selectedOrderId = null;
-            _rows[i].matchReason = '';
-            _rows[i].isManualLink = false;
+          if (i != rowIndex) {
+            _rows[i].selectedOrderIds.removeWhere((id) => chosen.contains(id));
+            if (_rows[i].selectedOrderIds.isEmpty) {
+              _rows[i].matchReason = '';
+              _rows[i].isManualLink = false;
+            }
           }
         }
-        row.selectedOrderId = chosen;
-        row.matchReason = '手動で連携';
+        row.selectedOrderIds = chosen;
+        row.matchReason = chosen.length > 1
+            ? '手動で複数連携 (${chosen.length}件)'
+            : '手動で連携';
         row.isManualLink = true;
         row.skipAsDuplicate = false;
       }
@@ -485,23 +506,26 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
           continue;
         }
 
-        final targetOrderId = row.selectedOrderId;
-        if (targetOrderId != null && targetOrderId.isNotEmpty) {
-          final orderMatches =
-              _allOrders.where((o) => o.id == targetOrderId).toList();
+        final targetOrderIds = row.selectedOrderIds;
+        if (targetOrderIds.isNotEmpty) {
+          final orderMatches = _allOrders
+              .where((o) => targetOrderIds.contains(o.id))
+              .toList();
           if (orderMatches.isNotEmpty) {
-            await _firestoreService.savePassbookMatch(
-              order: orderMatches.first,
-              depositDate: row.entry.date,
-              amount: row.entry.amount,
-              description: row.entry.description,
-              reason: row.matchReason.isNotEmpty
-                  ? row.matchReason
-                  : (row.isManualLink ? '手動で連携' : 'AI により自動照合'),
-              isManual: row.isManualLink,
-              passbookImageUrl: passbookDriveUrl,
-            );
-            matchedCount++;
+            for (final order in orderMatches) {
+              await _firestoreService.savePassbookMatch(
+                order: order,
+                depositDate: row.entry.date,
+                amount: row.entry.amount,
+                description: row.entry.description,
+                reason: row.matchReason.isNotEmpty
+                    ? row.matchReason
+                    : (row.isManualLink ? '手動で連携' : 'AI により自動照合'),
+                isManual: row.isManualLink,
+                passbookImageUrl: passbookDriveUrl,
+              );
+              matchedCount++;
+            }
             continue;
           }
         }
@@ -740,12 +764,10 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
 
   Widget _buildRowCard(int index, bool busy) {
     final row = _rows[index];
-    final linkedOrder = row.selectedOrderId != null
-        ? _allOrders
-            .where((o) => o.id == row.selectedOrderId)
-            .toList()
-        : <OrderRecord>[];
-    final linkedRecord = linkedOrder.isNotEmpty ? linkedOrder.first : null;
+    final linkedRecords = _allOrders
+        .where((o) => row.selectedOrderIds.contains(o.id))
+        .toList();
+    final hasLinked = linkedRecords.isNotEmpty;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -757,10 +779,10 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
               ? Colors.grey.shade400
               : (row.hasAnyDuplicate
                   ? Colors.orange.shade400
-                  : (linkedRecord != null
+                  : (hasLinked
                       ? Colors.teal.shade400
                       : Colors.grey.shade300)),
-          width: row.hasAnyDuplicate || linkedRecord != null ? 1.5 : 1,
+          width: row.hasAnyDuplicate || hasLinked ? 1.5 : 1,
         ),
         color: row.skipAsDuplicate ? Colors.grey.shade100 : Colors.white,
       ),
@@ -869,7 +891,7 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
                             ? null
                             : (_) => setState(() {
                                   row.skipAsDuplicate = true;
-                                  row.selectedOrderId = null;
+                                  row.selectedOrderIds = [];
                                 }),
                       ),
                       ChoiceChip(
@@ -887,7 +909,7 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
             ),
           ],
 
-          // 1対1連携UI（スキップしない場合）
+          // 連携UI（スキップしない場合：AIは1対1、手動は複数可）
           if (!row.skipAsDuplicate) ...[
             const Divider(),
             Row(
@@ -897,20 +919,19 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        linkedRecord != null
-                            ? '連携先: ${linkedRecord.capsule.objectName.isNotEmpty ? linkedRecord.capsule.objectName : linkedRecord.id}'
-                            : '連携先: 未対応（payment/unmatched に保存）',
+                        hasLinked
+                            ? '連携先 (${linkedRecords.length}件): ${linkedRecords.map((r) => r.capsule.objectName.isNotEmpty ? r.capsule.objectName : r.id).join(" / ")}'
+                            : '連携先: 未照合（payment/unmatched に保存）',
                         style: TextStyle(
                           fontWeight: FontWeight.w600,
-                          color: linkedRecord != null
+                          color: hasLinked
                               ? Colors.teal.shade800
                               : Colors.grey[700],
                         ),
                       ),
-                      if (linkedRecord != null)
+                      if (hasLinked && row.matchReason.isNotEmpty)
                         Text(
-                          '${linkedRecord.capsule.date} | 金額: ${linkedRecord.capsule.price}'
-                          '${row.matchReason.isNotEmpty ? " (${row.matchReason})" : ""}',
+                          row.matchReason,
                           style: const TextStyle(fontSize: 12),
                         ),
                     ],
@@ -919,7 +940,7 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
                 OutlinedButton.icon(
                   onPressed: busy ? null : () => _selectOrderManually(index),
                   icon: const Icon(Icons.link, size: 16),
-                  label: Text(linkedRecord != null ? '連携を変更' : '手動で連携'),
+                  label: Text(hasLinked ? '連携を変更' : '手動で連携'),
                 ),
               ],
             ),
