@@ -25,6 +25,8 @@ class _DetailData {
   });
 }
 
+enum _VehicleCategory { aluminum, flatbed, van, generic }
+
 class DetailPage extends StatefulWidget {
   final String id;
 
@@ -167,15 +169,34 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  String _getCarImageUrl(String carType) {
-    if (carType.contains('アルミトラック')) {
-      return 'https://www.nipponrentacar.co.jp/car_price/img/truck/img_syasyu_type_re01.png';
-    } else if (carType.contains('平トラック')) {
-      return 'https://www.nipponrentacar.co.jp/car_price/img/truck/img_syasyu_type_ts01.png';
-    } else if (carType.contains('バン')) {
-      return 'https://www.nipponrentacar.co.jp/car_price/img/truck/img_syasyu_type_dd01.png';
+  bool _isAluminumTruck(String? carType) =>
+      _classifyCarType(carType) == _VehicleCategory.aluminum;
+
+  bool _hasPowerGate(String? carType) {
+    final t = (carType ?? '').toUpperCase();
+    return t.contains('ロング') ||
+        t.contains('PG') ||
+        t.contains('パワーゲート') ||
+        t.contains('ゲート');
+  }
+
+  _VehicleCategory _classifyCarType(String? carType) {
+    final t = (carType ?? '').toUpperCase();
+    if (t.contains('アルミ') || t.contains('R-') || t.contains('RE')) {
+      return _VehicleCategory.aluminum;
     }
-    return 'https://example.com/default_car.jpg';
+    if (t.contains('平') ||
+        t.contains('標準') ||
+        t.contains('1T') ||
+        t.contains('T-') ||
+        t.contains('TS') ||
+        t.contains('軽トラ')) {
+      return _VehicleCategory.flatbed;
+    }
+    if (t.contains('バン') || t.contains('ハイエース') || t.contains('D-') || t.contains('DD')) {
+      return _VehicleCategory.van;
+    }
+    return _VehicleCategory.generic;
   }
 
   Future<void> _showLinkTruckDialog(
@@ -525,10 +546,6 @@ class _DetailPageState extends State<DetailPage> {
     final Map<String, dynamic> rawData = data.raw;
 
     final String? carType = rawData['carType']?.toString();
-    final String carImageUrl =
-        (!order.isInvoice && carType != null && carType.isNotEmpty)
-            ? _getCarImageUrl(carType)
-            : '';
     final bool isSemiMedium =
         !order.isInvoice && carType != null && carType.contains('2t');
 
@@ -543,7 +560,7 @@ class _DetailPageState extends State<DetailPage> {
           if (order.isInvoice)
             _buildInvoiceHeaderMedia(inlineImageBytes)
           else
-            _buildTruckHeaderMedia(carImageUrl, isSemiMedium),
+            _buildTruckHeaderMedia(carType, isSemiMedium),
           const SizedBox(height: 24),
 
           // StateJpを使用して日本語のステータスを表示
@@ -711,47 +728,54 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  Widget _buildTruckHeaderMedia(String carImageUrl, bool isSemiMedium) {
+  Widget _buildTruckHeaderMedia(
+    String? carType,
+    bool isSemiMedium,
+  ) {
+    final isAluminum = _isAluminumTruck(carType);
+    final hasPg = _hasPowerGate(carType);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (carImageUrl.isNotEmpty)
-          ClipRRect(
-            borderRadius: BorderRadius.circular(16.0),
-            child: Image.network(
-              carImageUrl,
-              height: 200,
-              width: double.infinity,
-              fit: BoxFit.cover,
-              errorBuilder: (context, error, stackTrace) => Container(
-                height: 200,
-                color: Colors.grey[300],
-                child: const Center(
-                  child: Icon(
-                    Icons.directions_car,
-                    size: 100,
-                    color: Colors.grey,
-                  ),
+        _buildVehicleSchematicBanner(carType, isSemiMedium, isAluminum, hasPg),
+        if (isAluminum)
+          Padding(
+            padding: const EdgeInsets.only(top: 12.0),
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: hasPg ? Colors.teal.shade50 : Colors.amber.shade50,
+                border: Border.all(
+                  color: hasPg ? Colors.teal.shade300 : Colors.amber.shade400,
                 ),
+                borderRadius: BorderRadius.circular(8),
               ),
-            ),
-          )
-        else
-          const Card(
-            child: SizedBox(
-              height: 150,
-              child: Center(
-                child: Icon(
-                  Icons.directions_car,
-                  size: 80,
-                  color: Colors.grey,
-                ),
+              child: Row(
+                children: [
+                  Icon(
+                    hasPg ? Icons.check_circle_outline : Icons.warning_amber_rounded,
+                    color: hasPg ? Colors.teal.shade800 : Colors.amber.shade900,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      hasPg
+                          ? 'パワーゲート付きのロング車両です。'
+                          : 'パワーゲートなしの車両です。',
+                      style: TextStyle(
+                        color: hasPg ? Colors.teal.shade900 : Colors.amber.shade900,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
         if (isSemiMedium)
           Padding(
-            padding: const EdgeInsets.only(top: 16.0),
+            padding: const EdgeInsets.only(top: 12.0),
             child: Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
@@ -780,6 +804,156 @@ class _DetailPageState extends State<DetailPage> {
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildVehicleSchematicBanner(
+    String? carType,
+    bool isSemiMedium,
+    bool isAluminum,
+    bool hasPg,
+  ) {
+    final category = _classifyCarType(carType);
+    final label = (carType != null && carType.trim().isNotEmpty)
+        ? carType.trim()
+        : '車種未設定';
+
+    final List<Color> gradientColors;
+    final String categoryTitle;
+    switch (category) {
+      case _VehicleCategory.aluminum:
+        gradientColors = hasPg
+            ? [Colors.indigo.shade800, Colors.blue.shade600]
+            : [Colors.indigo.shade600, Colors.blueGrey.shade600];
+        categoryTitle = hasPg ? 'アルミトラック（ロング・PG付）' : 'アルミトラック（標準・PGなし）';
+        break;
+      case _VehicleCategory.flatbed:
+        gradientColors = [Colors.teal.shade700, Colors.green.shade500];
+        categoryTitle = '平トラック（オープン荷台）';
+        break;
+      case _VehicleCategory.van:
+        gradientColors = [Colors.deepOrange.shade600, Colors.amber.shade600];
+        categoryTitle = 'バンタイプ';
+        break;
+      case _VehicleCategory.generic:
+        gradientColors = [Colors.blueGrey.shade700, Colors.blueGrey.shade500];
+        categoryTitle = 'トラック予約';
+        break;
+    }
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16.0),
+      child: Container(
+        height: 196,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: gradientColors,
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+        ),
+        padding: const EdgeInsets.all(16),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _VehicleSilhouettePainter(
+                  category: category,
+                  hasPowerGate: isAluminum && hasPg,
+                  isLongBody: isAluminum && hasPg,
+                ),
+              ),
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withOpacity(0.28),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        categoryTitle,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    if (isAluminum)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: hasPg
+                              ? Colors.tealAccent.shade700
+                              : Colors.amber.shade800,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          hasPg ? 'PG付' : 'PGなし',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    if (isSemiMedium)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.orange.shade700,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const Text(
+                          '準中型',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    shadows: [
+                      Shadow(
+                        offset: Offset(0, 1),
+                        blurRadius: 4,
+                        color: Colors.black45,
+                      ),
+                    ],
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1351,4 +1525,165 @@ class _DetailPageState extends State<DetailPage> {
       ),
     );
   }
+}
+
+
+class _VehicleSilhouettePainter extends CustomPainter {
+  final _VehicleCategory category;
+  final bool hasPowerGate;
+  final bool isLongBody;
+
+  const _VehicleSilhouettePainter({
+    required this.category,
+    this.hasPowerGate = false,
+    this.isLongBody = false,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final fillPaint = Paint()
+      ..color = Colors.white.withOpacity(0.18)
+      ..style = PaintingStyle.fill;
+    final accentPaint = Paint()
+      ..color = Colors.white.withOpacity(0.30)
+      ..style = PaintingStyle.fill;
+    final pgPaint = Paint()
+      ..color = Colors.tealAccent.withOpacity(0.85)
+      ..strokeWidth = 3.5
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+
+    // バナー右側に車両全体が余裕を持って収まるよう配置
+    final double pgMargin = hasPowerGate ? 24.0 : 8.0;
+    final double baseRight = size.width - pgMargin;
+    final double baseBottom = size.height - 10;
+    final double truckW = isLongBody
+        ? (size.width * 0.52).clamp(130.0, 235.0)
+        : (size.width * 0.45).clamp(115.0, 200.0);
+    final double left = baseRight - truckW;
+    final double wheelR = truckW * 0.08;
+    final double chassisY = baseBottom - wheelR * 1.15;
+
+    if (category == _VehicleCategory.van) {
+      // バンタイプ（一体型ボディ）
+      final bodyTop = chassisY - truckW * 0.35;
+      final vanPath = Path()
+        ..moveTo(left, chassisY)
+        ..lineTo(left, bodyTop + 10)
+        ..quadraticBezierTo(left, bodyTop, left + 10, bodyTop)
+        ..lineTo(left + truckW * 0.72, bodyTop)
+        ..lineTo(left + truckW * 0.94, bodyTop + truckW * 0.16)
+        ..lineTo(left + truckW, bodyTop + truckW * 0.19)
+        ..lineTo(left + truckW, chassisY)
+        ..close();
+      canvas.drawPath(vanPath, fillPaint);
+
+      final windowRect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(
+          left + truckW * 0.68,
+          bodyTop + truckW * 0.05,
+          truckW * 0.22,
+          truckW * 0.11,
+        ),
+        const Radius.circular(3),
+      );
+      canvas.drawRRect(windowRect, accentPaint);
+    } else {
+      // キャブ（運転席）
+      final cabLeft = left + truckW * 0.70;
+      final cabTop = chassisY - truckW * 0.33;
+      final cabPath = Path()
+        ..moveTo(cabLeft, chassisY)
+        ..lineTo(cabLeft, cabTop + 6)
+        ..quadraticBezierTo(cabLeft, cabTop, cabLeft + 6, cabTop)
+        ..lineTo(cabLeft + truckW * 0.19, cabTop)
+        ..lineTo(baseRight, cabTop + truckW * 0.15)
+        ..lineTo(baseRight, chassisY)
+        ..close();
+      canvas.drawPath(cabPath, fillPaint);
+
+      // キャブ窓
+      final cabWin = RRect.fromRectAndRadius(
+        Rect.fromLTWH(
+          cabLeft + truckW * 0.04,
+          cabTop + truckW * 0.05,
+          truckW * 0.14,
+          truckW * 0.10,
+        ),
+        const Radius.circular(2),
+      );
+      canvas.drawRRect(cabWin, accentPaint);
+
+      if (category == _VehicleCategory.flatbed) {
+        // 平トラック（低いアオリ荷台）
+        final bedRect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(
+            left,
+            chassisY - truckW * 0.13,
+            truckW * 0.67,
+            truckW * 0.13,
+          ),
+          const Radius.circular(3),
+        );
+        canvas.drawRRect(bedRect, accentPaint);
+      } else {
+        // アルミトラック / 標準トラック（箱型荷台）
+        final boxHeight = category == _VehicleCategory.aluminum
+            ? truckW * 0.42
+            : truckW * 0.36;
+        final boxRect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(
+            left,
+            chassisY - boxHeight,
+            truckW * 0.67,
+            boxHeight,
+          ),
+          const Radius.circular(4),
+        );
+        canvas.drawRRect(boxRect, accentPaint);
+
+        // PG（パワーゲート）付の場合は荷台後端に昇降プラットフォーム＋油圧アームを描画
+        if (hasPowerGate) {
+          final double pgTopY = chassisY - boxHeight * 0.45;
+          final double pgBottomY = chassisY + 4;
+          // 昇降ゲート板（後端から少し開いた状態）
+          canvas.drawLine(
+            Offset(left - 4, pgTopY),
+            Offset(left - 16, pgBottomY),
+            pgPaint,
+          );
+          // プラットフォーム先端
+          canvas.drawLine(
+            Offset(left - 16, pgBottomY),
+            Offset(left - 2, pgBottomY),
+            pgPaint,
+          );
+          // 油圧アーム
+          canvas.drawLine(
+            Offset(left + 4, chassisY - 4),
+            Offset(left - 10, (pgTopY + pgBottomY) / 2),
+            pgPaint,
+          );
+        }
+      }
+    }
+
+    // 車輪（前後）
+    canvas.drawCircle(
+      Offset(left + truckW * 0.22, chassisY + wheelR * 0.15),
+      wheelR,
+      accentPaint,
+    );
+    canvas.drawCircle(
+      Offset(left + truckW * 0.82, chassisY + wheelR * 0.15),
+      wheelR,
+      accentPaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _VehicleSilhouettePainter oldDelegate) =>
+      oldDelegate.category != category ||
+      oldDelegate.hasPowerGate != hasPowerGate ||
+      oldDelegate.isLongBody != isLongBody;
 }

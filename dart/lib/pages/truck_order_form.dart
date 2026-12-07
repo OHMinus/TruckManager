@@ -33,9 +33,11 @@ class TruckOrderFormPage extends StatefulWidget {
 class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
   static const int _maxInlineImageBytes = 350 * 1024;
   static const List<String> _presetCarTypes = [
-    'アルミトラック',
+    'アルミトラック 標準',
+    'アルミトラック ロング',
+    '2t アルミトラック 標準',
+    '2t アルミトラック ロング',
     '平トラック',
-    '2t アルミトラック',
     'バン',
   ];
 
