@@ -14,12 +14,14 @@ class _DetailData {
   final Map<String, dynamic> raw;
   final List<OrderRecord> relatedInvoices;
   final OrderRecord? parentTruckOrder;
+  final List<Map<String, dynamic>> history;
 
   const _DetailData({
     required this.capsule,
     required this.raw,
     this.relatedInvoices = const [],
     this.parentTruckOrder,
+    this.history = const [],
   });
 }
 
@@ -64,6 +66,8 @@ class _DetailPageState extends State<DetailPage> {
     final rawData = await _firestoreService.getOrderById(id);
     if (rawData == null) throw Exception("Order not found");
     final capsule = model.OrderCapsule.fromJson(rawData);
+    final docId = capsule.id.isNotEmpty ? capsule.id : id;
+    final history = await _firestoreService.getOrderHistory(docId);
 
     if (capsule.isInvoice) {
       final parentId = capsule.parentOrderId.isNotEmpty
@@ -77,17 +81,19 @@ class _DetailPageState extends State<DetailPage> {
         capsule: capsule,
         raw: rawData,
         parentTruckOrder: parentRecord,
+        history: history,
       );
     } else {
       final relatedInvoices =
           await _firestoreService.getRelatedInvoicesForOrder(
-        capsule.id.isNotEmpty ? capsule.id : id,
+        docId,
         capsule.relatedInvoiceIds,
       );
       return _DetailData(
         capsule: capsule,
         raw: rawData,
         relatedInvoices: relatedInvoices,
+        history: history,
       );
     }
   }
@@ -670,6 +676,9 @@ class _DetailPageState extends State<DetailPage> {
           ),
           const SizedBox(height: 16),
 
+          _buildOrderHistoryCard(data.history),
+          const SizedBox(height: 16),
+
           Card(
             elevation: 2,
             shape: RoundedRectangleBorder(
@@ -1163,6 +1172,111 @@ class _DetailPageState extends State<DetailPage> {
                   context.push('/order/${parentTruckOrder.id}');
                 },
               ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _formatHistoryTimestamp(String raw) {
+    if (raw.isEmpty) return '-';
+    final dt = DateTime.tryParse(raw);
+    if (dt == null) return raw;
+    return DateFormat('yyyy-MM-dd HH:mm').format(dt.toLocal());
+  }
+
+  String _formatStateLabel(String? stateName) {
+    if (stateName == null || stateName.isEmpty) return '';
+    for (final s in model.State.values) {
+      if (s.name == stateName) {
+        return model.StateJp[s] ?? s.name;
+      }
+    }
+    return stateName;
+  }
+
+  Widget _buildOrderHistoryCard(List<Map<String, dynamic>> history) {
+    return Card(
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.history, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '更新履歴 (${history.length}件)',
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const Divider(),
+            if (history.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8.0),
+                child: Text(
+                  'この予約の更新履歴はまだありません。',
+                  style: TextStyle(color: Colors.grey[600]),
+                ),
+              )
+            else
+              ...history.map((entry) {
+                final timestamp = _formatHistoryTimestamp(
+                  (entry['updatedAt'] ?? entry['lastUpdated'] ?? '').toString(),
+                );
+                final stateLabel = _formatStateLabel(entry['state']?.toString());
+                final action = entry['action']?.toString() ?? '';
+                final price = entry['price']?.toString() ?? '';
+                final paidAmount = entry['paidAmount'];
+                final reason = entry['paymentMatchReason']?.toString() ?? '';
+
+                final summaryParts = <String>[
+                  if (action.isNotEmpty) action,
+                  if (stateLabel.isNotEmpty) '状態: $stateLabel',
+                  if (paidAmount != null)
+                    '入金額: ¥${_yenFormat.format(_parseAmount(paidAmount) ?? 0)}'
+                  else if (price.isNotEmpty)
+                    '金額: ${_formatPaymentAmount(price)}',
+                  if (reason.isNotEmpty) reason,
+                ];
+
+                final visibleEntries = entry.entries
+                    .where((e) =>
+                        e.key != 'id' &&
+                        e.key != '_subCollection' &&
+                        e.key != 'invoiceImageBase64' &&
+                        e.key != 'receiptImageBase64')
+                    .toList();
+
+                return ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.circle, size: 10, color: Colors.blueGrey),
+                  title: Text(
+                    timestamp,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                    ),
+                  ),
+                  subtitle: Text(
+                    summaryParts.isNotEmpty ? summaryParts.join(' | ') : '更新あり',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  childrenPadding: const EdgeInsets.only(left: 16, bottom: 8),
+                  children: visibleEntries
+                      .map((e) => _buildRawDataRow(e.key, e.value.toString()))
+                      .toList(),
+                );
+              }),
           ],
         ),
       ),

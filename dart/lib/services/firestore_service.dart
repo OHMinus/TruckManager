@@ -32,6 +32,73 @@ class FirestoreService {
     databaseId: 'truck',
   );
 
+  static String get _historySubCollection {
+    const raw = String.fromEnvironment(
+      'FIRESTORE_SUB_COLLECTION_NAME',
+      defaultValue: 'history',
+    );
+    final cleaned = raw.replaceAll('"', '').trim();
+    return cleaned.isNotEmpty ? cleaned : 'history';
+  }
+
+  Future<void> _recordOrderHistory(
+    String orderId,
+    Map<String, dynamic> data, {
+    String? action,
+  }) async {
+    try {
+      final historyData = Map<String, dynamic>.from(data);
+      historyData.remove('invoiceImageBase64');
+      historyData.remove('receiptImageBase64');
+      historyData['updatedAt'] = DateTime.now().toUtc().toIso8601String();
+      if (action != null && action.isNotEmpty) {
+        historyData['action'] = action;
+      }
+      await _firestore
+          .collection('orders')
+          .doc(orderId)
+          .collection(_historySubCollection)
+          .add(historyData);
+    } catch (e) {
+      print('🔥 Firestore RecordHistory Error: $e');
+    }
+  }
+
+  /// 予約・請求書ドキュメントの更新履歴を新しい順で取得する
+  Future<List<Map<String, dynamic>>> getOrderHistory(String orderId) async {
+    final Map<String, Map<String, dynamic>> byId = {};
+    final candidateCollections = <String>{
+      _historySubCollection,
+      'history',
+      'test',
+    };
+
+    for (final subCol in candidateCollections) {
+      try {
+        final snap = await _firestore
+            .collection('orders')
+            .doc(orderId)
+            .collection(subCol)
+            .get();
+        for (final doc in snap.docs) {
+          final data = _normalizeDocData(doc.id, doc.data());
+          data['_subCollection'] = subCol;
+          byId['$subCol/${doc.id}'] = data;
+        }
+      } catch (e) {
+        print('🔥 Firestore GetOrderHistory ($subCol) Error: $e');
+      }
+    }
+
+    final list = byId.values.toList();
+    list.sort((a, b) {
+      final tA = (a['updatedAt'] ?? a['lastUpdated'] ?? '').toString();
+      final tB = (b['updatedAt'] ?? b['lastUpdated'] ?? '').toString();
+      return tB.compareTo(tA);
+    });
+    return list;
+  }
+
   Map<String, dynamic> _normalizeDocData(
       String docId, Map<String, dynamic> raw) {
     final data = Map<String, dynamic>.from(raw);
@@ -327,6 +394,19 @@ class FirestoreService {
     }
 
     await batch.commit();
+    await _recordOrderHistory(
+      order.id,
+      {
+        'state': State.paid.name,
+        'percentage': '100%',
+        'paidAt': depositDate,
+        'paidAmount': amount,
+        'paidInstitution': description,
+        'paymentMatchReason': reason,
+        'matchedPaymentId': matchedDocId,
+      },
+      action: isManual ? '通帳照合（手動連携）' : '通帳照合（AI自動連携）',
+    );
   }
 
   /// トラック予約に紐づくすべての請求書カプセルを取得する（relatedInvoiceIds と parentOrderId クエリを統合）
@@ -409,6 +489,11 @@ class FirestoreService {
         .collection('orders')
         .doc(truckOrderId)
         .set(updateData, SetOptions(merge: true));
+    await _recordOrderHistory(
+      truckOrderId,
+      updateData,
+      action: '領収書を登録',
+    );
   }
 
   /// 手動で新しいトラック予約カプセルを作成し、そのドキュメント ID を返す
@@ -531,6 +616,11 @@ class FirestoreService {
     };
 
     await docRef.set(data, SetOptions(merge: true));
+    await _recordOrderHistory(
+      docId,
+      data,
+      action: isNew ? '予約を手動作成' : '予約を更新',
+    );
     return docId;
   }
 
@@ -602,6 +692,19 @@ class FirestoreService {
 
     batch.delete(_firestore.collection('orders').doc(orderId));
     await batch.commit();
+    await _recordOrderHistory(
+      order.id,
+      {
+        'state': State.paid.name,
+        'percentage': '100%',
+        'paidAt': depositDate,
+        'paidAmount': amount,
+        'paidInstitution': description,
+        'paymentMatchReason': reason,
+        'matchedPaymentId': matchedDocId,
+      },
+      action: isManual ? '通帳照合（手動連携）' : '通帳照合（AI自動連携）',
+    );
   }
 
   /// 通帳照合用に全 OrderRecord を取得する（未払いを優先、日付降順）
@@ -747,6 +850,19 @@ class FirestoreService {
     });
 
     await batch.commit();
+    await _recordOrderHistory(
+      order.id,
+      {
+        'state': State.paid.name,
+        'percentage': '100%',
+        'paidAt': depositDate,
+        'paidAmount': amount,
+        'paidInstitution': description,
+        'paymentMatchReason': reason,
+        'matchedPaymentId': matchedDocId,
+      },
+      action: isManual ? '通帳照合（手動連携）' : '通帳照合（AI自動連携）',
+    );
   }
 
   /// 未対応の通帳明細を payment/unmatched/records に保存する
