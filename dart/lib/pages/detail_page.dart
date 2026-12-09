@@ -15,6 +15,7 @@ class _DetailData {
   final List<OrderRecord> relatedInvoices;
   final OrderRecord? parentTruckOrder;
   final List<Map<String, dynamic>> history;
+  final List<DuplicateOrderCandidate> duplicateCandidates;
 
   const _DetailData({
     required this.capsule,
@@ -22,6 +23,7 @@ class _DetailData {
     this.relatedInvoices = const [],
     this.parentTruckOrder,
     this.history = const [],
+    this.duplicateCandidates = const [],
   });
 }
 
@@ -71,6 +73,22 @@ class _DetailPageState extends State<DetailPage> {
     final docId = capsule.id.isNotEmpty ? capsule.id : id;
     final history = await _firestoreService.getOrderHistory(docId);
 
+    List<DuplicateOrderCandidate> duplicateCandidates = const [];
+    try {
+      final allOrders = await _firestoreService.getAllOrdersForMatching();
+      final currentRecord = OrderRecord(
+        id: docId,
+        capsule: capsule,
+        raw: rawData,
+      );
+      duplicateCandidates = FirestoreService.findPotentialDuplicateOrders(
+        currentRecord,
+        allOrders,
+      );
+    } catch (e) {
+      debugPrint('Failed to check duplicate orders: $e');
+    }
+
     if (capsule.isInvoice) {
       final parentId = capsule.parentOrderId.isNotEmpty
           ? capsule.parentOrderId
@@ -84,6 +102,7 @@ class _DetailPageState extends State<DetailPage> {
         raw: rawData,
         parentTruckOrder: parentRecord,
         history: history,
+        duplicateCandidates: duplicateCandidates,
       );
     } else {
       final relatedInvoices =
@@ -96,6 +115,7 @@ class _DetailPageState extends State<DetailPage> {
         raw: rawData,
         relatedInvoices: relatedInvoices,
         history: history,
+        duplicateCandidates: duplicateCandidates,
       );
     }
   }
@@ -425,13 +445,18 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  Future<void> _confirmAndClearReceipt(String targetOrderId) async {
+  Future<void> _confirmAndClearReceipt(
+    String targetOrderId, {
+    bool isInvoice = false,
+  }) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('領収書を削除'),
-        content: const Text(
-          'このトラック予約に紐づいた領収書情報（画像・金額・発行元など）を削除しますか？\n※ トラック予約自体は残ります。',
+        content: Text(
+          isInvoice
+              ? 'この領収書・請求書カプセルに紐づいた画像・証憑情報を削除しますか？\n※ カプセル自体は残ります。'
+              : 'このトラック予約に紐づいた領収書情報（画像・金額・発行元など）を削除しますか？\n※ トラック予約自体は残ります。',
         ),
         actions: [
           TextButton(
@@ -453,7 +478,11 @@ class _DetailPageState extends State<DetailPage> {
     if (confirmed != true || !mounted) return;
 
     try {
-      await _firestoreService.clearTruckReceipt(targetOrderId);
+      if (isInvoice) {
+        await _firestoreService.clearInvoiceReceipt(targetOrderId);
+      } else {
+        await _firestoreService.clearTruckReceipt(targetOrderId);
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -473,40 +502,718 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  Future<void> _showMoveReceiptToOrderDialog(
+    model.OrderCapsule sourceOrder,
+    Map<String, dynamic> rawData,
+  ) async {
+    final sourceOrderId = sourceOrder.id.isNotEmpty ? sourceOrder.id : widget.id;
+    final allTruckOrders = await _firestoreService.getTruckOrders();
+    if (!mounted) return;
+
+    final otherOrders =
+        allTruckOrders.where((o) => o.id != sourceOrderId).toList();
+    final receiptDateStr = rawData['receiptDate']?.toString() ?? '';
+    final parsedDate = FirestoreService.parseFlexibleDate(
+      receiptDateStr.isNotEmpty ? receiptDateStr : sourceOrder.date,
+    );
+    final candidates = parsedDate != null
+        ? _firestoreService.findCandidateTruckOrders(parsedDate, otherOrders)
+        : <TruckOrderCandidate>[];
+    final candidateIds = candidates.map((c) => c.record.id).toSet();
+    final remainingOrders =
+        otherOrders.where((o) => !candidateIds.contains(o.id)).toList();
+
+    final selectedId = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        String tempSelected = '';
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            Widget buildOrderTile(OrderRecord rec, {String? extraLabel}) {
+              final hasExistingReceipt =
+                  FirestoreService.hasReceiptData(rec.raw);
+              final stateLabel =
+                  model.StateJp[rec.capsule.state] ?? rec.capsule.state.name;
+              final datePart = extraLabel != null
+                  ? '${rec.capsule.date} ($extraLabel)'
+                  : rec.capsule.date;
+              return RadioListTile<String>(
+                value: rec.id,
+                groupValue: tempSelected,
+                onChanged: (val) =>
+                    setDialogState(() => tempSelected = val ?? ''),
+                title: Text(
+                  rec.capsule.objectName.isNotEmpty
+                      ? rec.capsule.objectName
+                      : rec.id,
+                ),
+                subtitle: Text(
+                  '$datePart | ${_formatPaymentAmount(rec.capsule.price)} | $stateLabel'
+                  '${hasExistingReceipt ? ' | ※領収書登録済' : ''}',
+                ),
+                dense: true,
+              );
+            }
+
+            return AlertDialog(
+              title: const Text('領収書を別の予約へ移動'),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (otherOrders.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: Text('移動先のトラック予約がありません。新規予約を作成してください。'),
+                        ),
+                      if (candidates.isNotEmpty) ...[
+                        const Padding(
+                          padding: EdgeInsets.only(top: 4, bottom: 4),
+                          child: Text(
+                            '日時から推測された候補',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                        ...candidates.map((c) {
+                          final label = c.isWithinRentalPeriod
+                              ? '利用期間内'
+                              : (c.dayDiff == 0 ? '日付一致' : '${c.dayDiff}日差');
+                          return buildOrderTile(c.record, extraLabel: label);
+                        }),
+                      ],
+                      if (remainingOrders.isNotEmpty) ...[
+                        const Padding(
+                          padding: EdgeInsets.only(top: 8, bottom: 4),
+                          child: Text(
+                            'その他のトラック予約',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                        ...remainingOrders.map((rec) => buildOrderTile(rec)),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton.icon(
+                  onPressed: () =>
+                      Navigator.of(dialogContext).pop('__CREATE_NEW__'),
+                  icon: const Icon(Icons.add_circle_outline, size: 18),
+                  label: const Text('新規予約を作成して移動'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('キャンセル'),
+                ),
+                ElevatedButton(
+                  onPressed: tempSelected.isEmpty
+                      ? null
+                      : () => Navigator.of(dialogContext).pop(tempSelected),
+                  child: const Text('移動する'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (selectedId == null || !mounted) return;
+
+    String targetOrderId = selectedId;
+    if (targetOrderId == '__CREATE_NEW__') {
+      final dateParam = Uri.encodeComponent(
+        receiptDateStr.isNotEmpty ? receiptDateStr : sourceOrder.date,
+      );
+      final newTruckId =
+          await context.push<String>('/truck-new?date=$dateParam');
+      if (newTruckId == null || newTruckId.isEmpty || !mounted) return;
+      targetOrderId = newTruckId;
+    }
+
+    final matchedTarget =
+        otherOrders.where((o) => o.id == targetOrderId).toList();
+    if (matchedTarget.isNotEmpty &&
+        FirestoreService.hasReceiptData(matchedTarget.first.raw)) {
+      final overwriteConfirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('領収書の上書き確認'),
+          content: Text(
+            '「${matchedTarget.first.capsule.objectName.isNotEmpty ? matchedTarget.first.capsule.objectName : targetOrderId}」には既に領収書が登録されています。\n上書きして移動しますか？',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('キャンセル'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('上書きして移動'),
+            ),
+          ],
+        ),
+      );
+      if (overwriteConfirmed != true || !mounted) return;
+    }
+
+    try {
+      await _firestoreService.moveTruckReceipt(
+        fromOrderId: sourceOrderId,
+        toOrderId: targetOrderId,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('領収書を別の予約へ移動しました。'),
+          backgroundColor: Colors.green,
+          action: SnackBarAction(
+            label: '移動先を開く',
+            textColor: Colors.white,
+            onPressed: () {
+              if (mounted) {
+                context.push('/order/$targetOrderId');
+              }
+            },
+          ),
+        ),
+      );
+      _reload();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('領収書の移動に失敗しました: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> _showPullReceiptFromOrderDialog(
+    model.OrderCapsule targetOrder,
+  ) async {
+    final targetOrderId = targetOrder.id.isNotEmpty ? targetOrder.id : widget.id;
+    final allTruckOrders = await _firestoreService.getTruckOrders();
+    if (!mounted) return;
+
+    final ordersWithReceipt = allTruckOrders
+        .where(
+            (o) => o.id != targetOrderId && FirestoreService.hasReceiptData(o.raw))
+        .toList();
+
+    if (ordersWithReceipt.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('領収書が登録されている他の予約がありません。'),
+        ),
+      );
+      return;
+    }
+
+    final parsedTargetDate =
+        FirestoreService.parseFlexibleDate(targetOrder.date);
+    final candidates = parsedTargetDate != null
+        ? _firestoreService.findCandidateTruckOrders(
+            parsedTargetDate,
+            ordersWithReceipt,
+          )
+        : <TruckOrderCandidate>[];
+    final candidateIds = candidates.map((c) => c.record.id).toSet();
+    final remainingOrders = ordersWithReceipt
+        .where((o) => !candidateIds.contains(o.id))
+        .toList();
+
+    final selectedSourceId = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        String tempSelected = '';
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            Widget buildSourceTile(OrderRecord rec, {String? extraLabel}) {
+              final rDate = rec.raw['receiptDate']?.toString() ?? '';
+              final rIssuer = rec.raw['receiptIssuer']?.toString() ?? '';
+              final rAmount = _parseAmount(rec.raw['receiptAmount']);
+              final amountText = rAmount != null
+                  ? '¥${_yenFormat.format(rAmount)}'
+                  : _formatPaymentAmount(rec.capsule.price);
+              final details = <String>[
+                '領収日: ${rDate.isNotEmpty ? rDate : (rec.capsule.date.isNotEmpty ? rec.capsule.date : "-")}',
+                '金額: $amountText',
+                if (rIssuer.isNotEmpty) '発行: $rIssuer',
+                if (extraLabel != null) extraLabel,
+              ];
+              return RadioListTile<String>(
+                value: rec.id,
+                groupValue: tempSelected,
+                onChanged: (val) =>
+                    setDialogState(() => tempSelected = val ?? ''),
+                title: Text(
+                  rec.capsule.objectName.isNotEmpty
+                      ? rec.capsule.objectName
+                      : rec.id,
+                ),
+                subtitle: Text(details.join(' | ')),
+                dense: true,
+              );
+            }
+
+            return AlertDialog(
+              title: const Text('別予約の領収書を連携'),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        '別の予約に誤って登録された領収書を選択すると、この予約へ移動します。',
+                        style: TextStyle(fontSize: 12, color: Colors.black54),
+                      ),
+                      const SizedBox(height: 8),
+                      if (candidates.isNotEmpty) ...[
+                        const Padding(
+                          padding: EdgeInsets.only(top: 4, bottom: 4),
+                          child: Text(
+                            '日時が近い候補',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                        ...candidates.map((c) {
+                          final label = c.isWithinRentalPeriod
+                              ? '利用期間内'
+                              : (c.dayDiff == 0 ? '日付一致' : '${c.dayDiff}日差');
+                          return buildSourceTile(c.record, extraLabel: label);
+                        }),
+                      ],
+                      if (remainingOrders.isNotEmpty) ...[
+                        const Padding(
+                          padding: EdgeInsets.only(top: 8, bottom: 4),
+                          child: Text(
+                            'その他の領収書付き予約',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                        ...remainingOrders.map((rec) => buildSourceTile(rec)),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('キャンセル'),
+                ),
+                ElevatedButton(
+                  onPressed: tempSelected.isEmpty
+                      ? null
+                      : () => Navigator.of(dialogContext).pop(tempSelected),
+                  child: const Text('この予約に連携'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (selectedSourceId == null || selectedSourceId.isEmpty || !mounted) {
+      return;
+    }
+
+    try {
+      await _firestoreService.moveTruckReceipt(
+        fromOrderId: selectedSourceId,
+        toOrderId: targetOrderId,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('別予約から領収書を連携しました。'),
+          backgroundColor: Colors.green,
+        ),
+      );
+      _reload();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('領収書の連携に失敗しました: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> _showMergeOrderDialog(
+    _DetailData data, {
+    String? preselectedOrderId,
+  }) async {
+    final currentId = data.capsule.id.isNotEmpty ? data.capsule.id : widget.id;
+    final allOrders = await _firestoreService.getAllOrdersForMatching();
+    final otherOrders = allOrders.where((o) => o.id != currentId).toList();
+    if (!mounted) return;
+
+    if (otherOrders.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('マージ可能な他のエントリがありません。')),
+      );
+      return;
+    }
+
+    final currentRecord = OrderRecord(
+      id: currentId,
+      capsule: data.capsule,
+      raw: data.raw,
+    );
+    final candidates = data.duplicateCandidates.isNotEmpty
+        ? data.duplicateCandidates
+            .where((c) => c.record.id != currentId)
+            .toList()
+        : FirestoreService.findPotentialDuplicateOrders(
+            currentRecord,
+            otherOrders,
+          );
+    final candidateIds = candidates.map((c) => c.record.id).toSet();
+    final remainingOrders =
+        otherOrders.where((o) => !candidateIds.contains(o.id)).toList();
+
+    String selectedId = preselectedOrderId ??
+        (candidates.isNotEmpty ? candidates.first.record.id : '');
+    bool keepCurrent = true;
+    String searchQuery = '';
+
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            final q = searchQuery.trim().toLowerCase();
+
+            bool matchesQuery(OrderRecord rec) {
+              if (q.isEmpty) return true;
+              return rec.id.toLowerCase().contains(q) ||
+                  rec.capsule.objectName.toLowerCase().contains(q) ||
+                  rec.capsule.date.toLowerCase().contains(q) ||
+                  rec.capsule.reserver.toLowerCase().contains(q);
+            }
+
+            final filteredCandidates =
+                candidates.where((c) => matchesQuery(c.record)).toList();
+            final filteredRemaining =
+                remainingOrders.where(matchesQuery).toList();
+
+            Widget buildOrderTile(OrderRecord rec, {String? extraLabel}) {
+              final stateLabel =
+                  model.StateJp[rec.capsule.state] ?? rec.capsule.state.name;
+              final typeLabel = rec.capsule.isInvoice ? '請求書/領収書' : 'トラック予約';
+              final datePart =
+                  rec.capsule.date.isNotEmpty ? rec.capsule.date : '日付不明';
+              final titleText = rec.capsule.objectName.isNotEmpty
+                  ? rec.capsule.objectName
+                  : rec.id;
+
+              return RadioListTile<String>(
+                value: rec.id,
+                groupValue: selectedId,
+                onChanged: (val) =>
+                    setDialogState(() => selectedId = val ?? ''),
+                title: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        titleText,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (extraLabel != null && extraLabel.isNotEmpty)
+                      Container(
+                        margin: const EdgeInsets.only(left: 6),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade100,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          extraLabel,
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.amber.shade900,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                subtitle: Text(
+                  '$typeLabel | $datePart | ${_formatPaymentAmount(rec.capsule.price)} | $stateLabel',
+                ),
+                dense: true,
+              );
+            }
+
+            return AlertDialog(
+              title: const Text('重複エントリをマージ'),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        '同一オーダーに対して作成された2つのエントリを1つに統合します。\n残す側の欠損項目・より進んだステータス・関連請求書・入金履歴が引き継がれ、統合元は削除されます。',
+                        style: TextStyle(fontSize: 12, color: Colors.black54),
+                      ),
+                      const SizedBox(height: 10),
+                      const Text(
+                        '統合方向',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        ),
+                      ),
+                      RadioListTile<bool>(
+                        value: true,
+                        groupValue: keepCurrent,
+                        onChanged: (v) =>
+                            setDialogState(() => keepCurrent = v ?? true),
+                        title: const Text('このエントリを残して相手を統合する'),
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                      RadioListTile<bool>(
+                        value: false,
+                        groupValue: keepCurrent,
+                        onChanged: (v) =>
+                            setDialogState(() => keepCurrent = v ?? true),
+                        title: const Text('選択したエントリを残してこのエントリを統合する'),
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          prefixIcon: Icon(Icons.search, size: 18),
+                          hintText: '案件名・日付・IDで検索',
+                          border: OutlineInputBorder(),
+                        ),
+                        onChanged: (val) =>
+                            setDialogState(() => searchQuery = val),
+                      ),
+                      const SizedBox(height: 8),
+                      if (filteredCandidates.isNotEmpty) ...[
+                        const Padding(
+                          padding: EdgeInsets.only(top: 4, bottom: 4),
+                          child: Text(
+                            '同一オーダーの重複候補',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                        ...filteredCandidates.map(
+                          (c) => buildOrderTile(
+                            c.record,
+                            extraLabel: c.matchReasons.join('・'),
+                          ),
+                        ),
+                      ],
+                      if (filteredRemaining.isNotEmpty) ...[
+                        const Padding(
+                          padding: EdgeInsets.only(top: 8, bottom: 4),
+                          child: Text(
+                            'その他のエントリ',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                        ...filteredRemaining.map((rec) => buildOrderTile(rec)),
+                      ],
+                      if (filteredCandidates.isEmpty &&
+                          filteredRemaining.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 12),
+                          child: Text('該当するエントリが見つかりません。'),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('キャンセル'),
+                ),
+                ElevatedButton.icon(
+                  onPressed: selectedId.isEmpty
+                      ? null
+                      : () => Navigator.of(dialogContext).pop({
+                            'selectedId': selectedId,
+                            'keepCurrent': keepCurrent,
+                          }),
+                  icon: const Icon(Icons.call_merge, size: 18),
+                  label: const Text('マージを実行'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (result == null || !mounted) return;
+
+    final chosenId = result['selectedId'] as String? ?? '';
+    final shouldKeepCurrent = result['keepCurrent'] as bool? ?? true;
+    if (chosenId.isEmpty) return;
+
+    final targetId = shouldKeepCurrent ? currentId : chosenId;
+    final sourceId = shouldKeepCurrent ? chosenId : currentId;
+
+    final chosenOrder = otherOrders.firstWhere((o) => o.id == chosenId);
+    final targetLabel = shouldKeepCurrent
+        ? (data.capsule.objectName.isNotEmpty
+            ? data.capsule.objectName
+            : currentId)
+        : (chosenOrder.capsule.objectName.isNotEmpty
+            ? chosenOrder.capsule.objectName
+            : chosenId);
+    final sourceLabel = shouldKeepCurrent
+        ? (chosenOrder.capsule.objectName.isNotEmpty
+            ? chosenOrder.capsule.objectName
+            : chosenId)
+        : (data.capsule.objectName.isNotEmpty
+            ? data.capsule.objectName
+            : currentId);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('マージの最終確認'),
+        content: Text(
+          '以下の内容でマージを実行します。\n\n'
+          '残すエントリ: $targetLabel ($targetId)\n'
+          '統合・削除するエントリ: $sourceLabel ($sourceId)\n\n'
+          'この操作は取り消せません。実行しますか？',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('キャンセル'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.deepOrange,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('マージして統合元を削除'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await _firestoreService.mergeOrders(
+        targetOrderId: targetId,
+        sourceOrderId: sourceId,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('2つのエントリをマージしました。'),
+          backgroundColor: Colors.green,
+        ),
+      );
+      if (shouldKeepCurrent) {
+        _reload();
+      } else {
+        context.go('/order/$targetId');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('マージに失敗しました: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<_DetailData>(
       future: _detailFuture,
       builder: (context, snapshot) {
         final isInvoice = snapshot.data?.capsule.isInvoice ?? false;
+        final isPaidOrReceipt = isInvoice &&
+            (snapshot.data!.capsule.state == model.State.paid ||
+                FirestoreService.hasReceiptData(snapshot.data!.raw));
 
         return Scaffold(
           backgroundColor: Colors.grey[100],
           appBar: AppBar(
             title: Text(
               snapshot.hasData
-                  ? (isInvoice ? '請求書詳細' : 'トラック予約詳細')
+                  ? (isInvoice
+                      ? (isPaidOrReceipt ? '領収書詳細' : '請求書詳細')
+                      : 'トラック予約詳細')
                   : 'Order Details',
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
             backgroundColor: Theme.of(context).colorScheme.inversePrimary,
             elevation: 0,
             actions: [
-              if (snapshot.hasData && !isInvoice)
+              if (snapshot.hasData)
                 IconButton(
                   onPressed: () async {
                     final targetOrderId =
                         snapshot.data!.capsule.id.isNotEmpty
                             ? snapshot.data!.capsule.id
                             : widget.id;
-                    final result = await context
-                        .push<String>('/truck-new?orderId=$targetOrderId');
+                    final route = isInvoice
+                        ? '/upload?editId=$targetOrderId'
+                        : '/truck-new?orderId=$targetOrderId';
+                    final result = await context.push<String>(route);
                     if (result != null && mounted) {
                       _reload();
                     }
                   },
                   icon: const Icon(Icons.edit),
-                  tooltip: '予約・ステータスを編集',
+                  tooltip: isInvoice ? '領収書・請求書を編集' : '予約・ステータスを編集',
+                ),
+              if (snapshot.hasData)
+                IconButton(
+                  onPressed: () => _showMergeOrderDialog(snapshot.data!),
+                  icon: const Icon(Icons.call_merge),
+                  tooltip: '重複エントリをマージ',
                 ),
               IconButton(
                 onPressed: _reload,
@@ -517,7 +1224,9 @@ class _DetailPageState extends State<DetailPage> {
                 IconButton(
                   onPressed: () => _confirmAndDeleteOrder(snapshot.data!),
                   icon: const Icon(Icons.delete_outline),
-                  tooltip: isInvoice ? '請求書を削除' : 'トラック予約を削除',
+                  tooltip: isInvoice
+                      ? (isPaidOrReceipt ? '領収書を削除' : '請求書を削除')
+                      : 'トラック予約を削除',
                 ),
             ],
           ),
@@ -550,7 +1259,8 @@ class _DetailPageState extends State<DetailPage> {
         !order.isInvoice && carType != null && carType.contains('2t');
 
     final imageUrl = rawData['imageUrl'] as String?;
-    final inlineImageBytes = _decodeInlineImage(rawData['invoiceImageBase64']);
+    final inlineImageBytes = _decodeInlineImage(rawData['invoiceImageBase64']) ??
+        _decodeInlineImage(rawData['receiptImageBase64']);
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16.0),
@@ -578,6 +1288,49 @@ class _DetailPageState extends State<DetailPage> {
               color: Theme.of(context).colorScheme.primary,
             ),
           ),
+          if (data.duplicateCandidates.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.amber.shade50,
+                border: Border.all(color: Colors.amber.shade400),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.call_merge, color: Colors.amber.shade900),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '同一オーダーの重複候補が ${data.duplicateCandidates.length} 件あります'
+                      '（${data.duplicateCandidates.first.matchReasons.join('・')}）',
+                      style: TextStyle(
+                        color: Colors.amber.shade900,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: () => _showMergeOrderDialog(
+                      data,
+                      preselectedOrderId:
+                          data.duplicateCandidates.first.record.id,
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.amber.shade800,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                    ),
+                    child: const Text('マージ'),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
 
           // トラック予約の場合は「支払い金額」と「関連した請求の合計額」をそれぞれ表示
@@ -589,11 +1342,17 @@ class _DetailPageState extends State<DetailPage> {
             _buildRelatedInvoicesCard(context, order, data.relatedInvoices),
             const SizedBox(height: 16),
           ] else ...[
+            _buildInvoiceSummaryCard(order, data.parentTruckOrder),
+            const SizedBox(height: 16),
+            _buildInvoiceReceiptCard(context, order, rawData),
+            const SizedBox(height: 16),
             _buildParentTruckOrderCard(context, order, data.parentTruckOrder),
             const SizedBox(height: 16),
           ],
 
-          if (imageUrl != null && imageUrl.isNotEmpty) ...[
+          if (order.isTruckReservation &&
+              imageUrl != null &&
+              imageUrl.isNotEmpty) ...[
             ElevatedButton(
               onPressed: () async {
                 final Uri url = Uri.parse(imageUrl);
@@ -637,7 +1396,9 @@ class _DetailPageState extends State<DetailPage> {
                   _buildListTile(Icons.calendar_today, 'Date', order.date),
                   _buildListTile(
                     Icons.attach_money,
-                    order.isInvoice ? '請求金額' : '支払い金額',
+                    order.isInvoice
+                        ? (order.state == model.State.paid ? '領収金額' : '請求金額')
+                        : '支払い金額',
                     _formatPaymentAmount(order.price),
                   ),
                   _buildListTile(Icons.percent, 'Percentage', order.percentage),
@@ -1075,6 +1836,224 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  Widget _buildInvoiceSummaryCard(
+    model.OrderCapsule order,
+    OrderRecord? parentTruckOrder,
+  ) {
+    final isPaid = order.state == model.State.paid;
+    final amountDisplay = _formatPaymentAmount(order.price);
+    final parentAmountDisplay = parentTruckOrder != null
+        ? _formatPaymentAmount(parentTruckOrder.capsule.price)
+        : '未連携';
+
+    return Card(
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '金額サマリー',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const Divider(),
+            Row(
+              children: [
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.indigo.shade50,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isPaid ? '領収金額' : '請求金額',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.indigo.shade800,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          amountDisplay,
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.indigo.shade900,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.teal.shade50,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '連携トラック支払い金額',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.teal.shade800,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          parentAmountDisplay,
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.teal.shade900,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInvoiceReceiptCard(
+    BuildContext context,
+    model.OrderCapsule order,
+    Map<String, dynamic> rawData,
+  ) {
+    final targetOrderId = order.id.isNotEmpty ? order.id : widget.id;
+    final receiptUrl = (rawData['receiptUrl']?.toString().trim() ?? '').isNotEmpty
+        ? rawData['receiptUrl'].toString().trim()
+        : (rawData['imageUrl']?.toString().trim() ?? '');
+    final receiptDate =
+        (rawData['receiptDate']?.toString().trim() ?? '').isNotEmpty
+            ? rawData['receiptDate'].toString().trim()
+            : ((rawData['invoiceDate']?.toString().trim() ?? '').isNotEmpty
+                ? rawData['invoiceDate'].toString().trim()
+                : order.date);
+    final receiptIssuer =
+        (rawData['receiptIssuer']?.toString().trim() ?? '').isNotEmpty
+            ? rawData['receiptIssuer'].toString().trim()
+            : (rawData['myCompany']?.toString().trim() ?? '');
+    final receiptAmount = _parseAmount(rawData['receiptAmount']) ??
+        _parseAmount(rawData['totalAmount']) ??
+        _parseAmount(order.price);
+    final receiptImageBytes =
+        _decodeInlineImage(rawData['receiptImageBase64']) ??
+            _decodeInlineImage(rawData['invoiceImageBase64']);
+    final hasReceipt = FirestoreService.hasReceiptData(rawData) ||
+        receiptUrl.isNotEmpty ||
+        receiptImageBytes != null;
+
+    return Card(
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '領収書・証憑',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () async {
+                    final result = await context.push<String>(
+                        '/upload?editId=$targetOrderId&state=paid');
+                    if (result != null && mounted) {
+                      _reload();
+                    }
+                  },
+                  icon: const Icon(Icons.add_a_photo, size: 18),
+                  label: Text(hasReceipt ? '領収書を更新' : '領収書を登録'),
+                ),
+                if (hasReceipt)
+                  IconButton(
+                    onPressed: () =>
+                        _confirmAndClearReceipt(targetOrderId, isInvoice: true),
+                    icon: const Icon(Icons.delete_outline, color: Colors.red),
+                    tooltip: '領収書を削除',
+                  ),
+              ],
+            ),
+            const Divider(),
+            if (!hasReceipt)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8.0),
+                child: Text(
+                  'この領収書・請求書カプセルにはまだ画像・証憑が登録されていません。',
+                  style: TextStyle(color: Colors.grey[600]),
+                ),
+              )
+            else ...[
+              if (receiptImageBytes != null) ...[
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    color: Colors.grey[200],
+                    constraints: const BoxConstraints(maxHeight: 220),
+                    child: Image.memory(
+                      receiptImageBytes,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (receiptDate.isNotEmpty)
+                _buildListTile(Icons.calendar_today, '領収日', receiptDate),
+              if (receiptAmount != null)
+                _buildListTile(
+                  Icons.receipt,
+                  '領収金額',
+                  '¥${_yenFormat.format(receiptAmount)}',
+                ),
+              if (receiptIssuer.isNotEmpty)
+                _buildListTile(Icons.store, '発行元', receiptIssuer),
+              if (receiptUrl.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                ElevatedButton.icon(
+                  onPressed: () => _launchUrl(receiptUrl),
+                  icon: const Icon(Icons.open_in_new),
+                  label: const Text('領収書データを閲覧'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.indigo,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildTruckReceiptCard(
     BuildContext context,
     model.OrderCapsule order,
@@ -1087,9 +2066,7 @@ class _DetailPageState extends State<DetailPage> {
     final receiptAmount = _parseAmount(rawData['receiptAmount']);
     final receiptImageBytes =
         _decodeInlineImage(rawData['receiptImageBase64']);
-    final hasReceipt = receiptUrl.isNotEmpty ||
-        receiptImageBytes != null ||
-        receiptAmount != null;
+    final hasReceipt = FirestoreService.hasReceiptData(rawData);
 
     return Card(
       elevation: 2,
@@ -1125,6 +2102,28 @@ class _DetailPageState extends State<DetailPage> {
                     tooltip: '領収書を削除',
                   ),
               ],
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4.0),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  if (hasReceipt)
+                    OutlinedButton.icon(
+                      onPressed: () =>
+                          _showMoveReceiptToOrderDialog(order, rawData),
+                      icon: const Icon(Icons.swap_horiz, size: 18),
+                      label: const Text('別の予約へ移動'),
+                    )
+                  else
+                    OutlinedButton.icon(
+                      onPressed: () => _showPullReceiptFromOrderDialog(order),
+                      icon: const Icon(Icons.link, size: 18),
+                      label: const Text('別予約の領収書を連携'),
+                    ),
+                ],
+              ),
             ),
             const Divider(),
             if (!hasReceipt)
