@@ -200,4 +200,46 @@ Future<void> saveDocument({
     }
     return results;
   }
+
+  /// 指定されたコレクション内の全ドキュメントを取得する（ページネーション対応）
+  Future<List<Map<String, dynamic>>> listAllDocuments({
+    required String collectionId,
+    int pageSize = 200,
+  }) async {
+    final rootParent = 'projects/$_project/databases/$_collection/documents';
+    final normalizedCollection = collectionId.replaceAll(RegExp(r'^/+|/+$'), '');
+    if (normalizedCollection.isEmpty) return [];
+
+    final segments = normalizedCollection.split('/');
+    final leafCollectionId = segments.last;
+    final parentPath = segments.length > 1
+        ? '$rootParent/${segments.sublist(0, segments.length - 1).join('/')}'
+        : rootParent;
+
+    final results = <Map<String, dynamic>>[];
+    String? pageToken;
+
+    do {
+      final response = await _api.projects.databases.documents.list(
+        parentPath,
+        leafCollectionId,
+        pageSize: pageSize,
+        pageToken: pageToken,
+      );
+
+      for (final doc in response.documents ?? const <Document>[]) {
+        final map = _convertDocumentToMap(doc);
+        if ((map['id'] == null || map['id'].toString().isEmpty) &&
+            doc.name != null &&
+            doc.name!.isNotEmpty) {
+          map['id'] = doc.name!.split('/').last;
+        }
+        results.add(map);
+      }
+
+      pageToken = response.nextPageToken;
+    } while (pageToken != null && pageToken.isNotEmpty);
+
+    return results;
+  }
 }
