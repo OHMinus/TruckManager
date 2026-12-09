@@ -371,11 +371,6 @@
       "dependencies": [
         "collection",
         "source_span",
-      "name": "yaml",
-      "version": "3.1.3",
-      "dependencies": [
-        "collection",
-        "source_span",
         "string_scanner"
       ]
     },
@@ -919,11 +914,6 @@
       "version": "1.4.1",
       "dependencies": [
         "source_span"
-      "name": "file",
-      "version": "7.0.1",
-      "dependencies": [
-        "meta",
-        "path"
       ]
     },
     {
@@ -983,10 +973,6 @@
       "dependencies": []
     },
     {
-      "name": "cli_config",
-      "version": "0.2.0",
-      "dependencies": [
-        "args",
       "name": "cli_config",
       "version": "0.2.0",
       "dependencies": [
