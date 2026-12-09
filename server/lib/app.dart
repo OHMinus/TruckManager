@@ -11,11 +11,13 @@ import 'package:truck_manager/services/spread_sheet.dart';
 import 'package:truck_manager/truck_manager.dart';
 import 'package:truck_manager/rentacar_workflow.dart';
 import 'package:truck_manager/payment_sync_workflow.dart';
+import 'package:truck_manager/drive_pdf_reconnect_workflow.dart';
 
 class App {
   final AppService _appService;
   final RentACarWorkflow _rentACarWorkflow;
   final PaymentSyncWorkflow _paymentSyncWorkflow;
+  final DrivePdfReconnectWorkflow _drivePdfReconnectWorkflow;
   final FirestoreService _firestore;
   final LineNotifyService _line;
 
@@ -23,6 +25,7 @@ class App {
     this._appService,
     this._rentACarWorkflow,
     this._paymentSyncWorkflow,
+    this._drivePdfReconnectWorkflow,
     this._firestore,
     this._line,
   );
@@ -46,11 +49,19 @@ class App {
         RentACarWorkflow(gmail, firestore, spreadsheet);
     final paymentSyncWorkflow =
         PaymentSyncWorkflow(gmail, firestore, line: line);
+    final drivePdfReconnectWorkflow = DrivePdfReconnectWorkflow(
+      drive,
+      firestore,
+      pdf,
+      spreadsheet: spreadsheet,
+      gmail: gmail,
+    );
 
     return App(
       appService,
       rentACarWorkflow,
       paymentSyncWorkflow,
+      drivePdfReconnectWorkflow,
       firestore,
       line,
     );
@@ -61,6 +72,27 @@ class App {
   Future<void> runRentACarWorkflow() => _rentACarWorkflow.run();
   Future<void> runPaymentSyncWorkflow({String? mailQuery}) =>
       _paymentSyncWorkflow.run(mailQuery: mailQuery);
+  Future<ReconnectSummary> runDrivePdfReconnectWorkflow({
+    String? folderId,
+    bool dryRun = false,
+    bool generateWatermarkImage = true,
+    bool markAsLineSent = true,
+  }) =>
+      _drivePdfReconnectWorkflow.run(
+        folderId: folderId,
+        dryRun: dryRun,
+        generateWatermarkImage: generateWatermarkImage,
+        markAsLineSent: markAsLineSent,
+      );
+
+  Future<RelinkExistingOrdersSummary> runDriveRelinkExistingOrdersFlow({
+    String? folderId,
+    bool dryRun = false,
+  }) =>
+      _drivePdfReconnectWorkflow.runRelinkExistingOrdersFlow(
+        folderId: folderId,
+        dryRun: dryRun,
+      );
 
   /// Firestore 上の未送信（isLineSent == false）の OrderCapsule をまとめて LINE 送信する
   Future<void> sendUnsentOrders() async {

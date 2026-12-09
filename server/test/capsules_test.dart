@@ -140,5 +140,19 @@ void main() {
       final restored = InvoiceCapsule.fromJson(json);
       expect(restored.relatedOrderId, 'truck-1');
     });
+
+    test('InvoiceCapsule.fromPdfText extracts reservation number into relatedOrderId', () {
+      const text = '''
+        ニッポンレンタカー株式会社 御中
+        請求書
+        発行日 : 2026/05/10
+        予約番号：NR-987654
+        お支払い総合計 25,000円
+      ''';
+      final invoice = InvoiceCapsule.fromPdfText(text);
+      expect(invoice.relatedOrderId, 'NR-987654');
+      expect(invoice.invoiceDate, '2026-05-10');
+      expect(invoice.totalAmount, 25000);
+    });
   });
 }

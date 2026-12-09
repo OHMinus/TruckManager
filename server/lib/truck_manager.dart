@@ -76,20 +76,38 @@ class AppService {
 
               OrderCapsule order = OrderCapsule(id: uuid.v4());
               try {
-                print("${invoice.invoiceDate}に対応するドキュメントを取得中...");
-                // PDFから抽出した日付で検索
-                final filter = Filter(
-                  fieldFilter: FieldFilter(
-                    field: FieldReference(fieldPath: 'date'),
-                    op: 'EQUAL',
-                    value: Value(stringValue: invoice.invoiceDate),
-                  ),
-                );
+                List<Map<String, dynamic>> existingDocs = [];
+                if (invoice.relatedOrderId.isNotEmpty) {
+                  print("予約番号 ${invoice.relatedOrderId} に対応するドキュメントを取得中...");
+                  final idFilter = Filter(
+                    fieldFilter: FieldFilter(
+                      field: FieldReference(fieldPath: 'id'),
+                      op: 'EQUAL',
+                      value: Value(stringValue: invoice.relatedOrderId),
+                    ),
+                  );
+                  existingDocs = await _firestore.queryDocuments(
+                    collectionId: collectionId,
+                    filter: idFilter,
+                  );
+                }
 
-                final existingDocs = await _firestore.queryDocuments(
-                  collectionId: collectionId,
-                  filter: filter,
-                );
+                if (existingDocs.isEmpty && invoice.invoiceDate.isNotEmpty) {
+                  print("${invoice.invoiceDate}に対応するドキュメントを取得中...");
+                  // PDFから抽出した日付で検索
+                  final filter = Filter(
+                    fieldFilter: FieldFilter(
+                      field: FieldReference(fieldPath: 'date'),
+                      op: 'EQUAL',
+                      value: Value(stringValue: invoice.invoiceDate),
+                    ),
+                  );
+
+                  existingDocs = await _firestore.queryDocuments(
+                    collectionId: collectionId,
+                    filter: filter,
+                  );
+                }
 
                 if (existingDocs.isNotEmpty) {
                   print("既存のOrderCapsuleが見つかりました。復元します。");

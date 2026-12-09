@@ -139,6 +139,9 @@ class InvoiceCapsule {
     final datePattern =
         RegExp(r'(\d{4})[年|\/|\.](\d{1,2})[月|\/|\.](\d{1,2})日?');
     final invoiceNumPattern = RegExp(r'No\.\s*([A-Z0-9\-]+)');
+    final reservationNumPattern = RegExp(
+      r'(?:予約番号|予約No\.?|予約ナンバー)\s*[:：]?\s*([A-Za-z0-9\-_]+)',
+    );
 
     for (var i = 0; i < lines.length; i++) {
       final line = lines[i].trim();
@@ -180,6 +183,14 @@ class InvoiceCapsule {
       final invoiceNumMatch = invoiceNumPattern.firstMatch(line);
       if (invoiceNumMatch != null) {
         capsule.invoiceNumber = invoiceNumMatch.group(1)!;
+      }
+
+      // 予約番号の抽出
+      if (capsule.relatedOrderId.isEmpty) {
+        final reservationMatch = reservationNumPattern.firstMatch(line);
+        if (reservationMatch != null) {
+          capsule.relatedOrderId = reservationMatch.group(1)!.trim();
+        }
       }
     }
 

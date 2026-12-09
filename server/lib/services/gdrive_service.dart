@@ -6,6 +6,24 @@ import 'package:truck_manager/services/asset_loader.dart';
 import 'package:truck_manager/services/strage.dart';
 import 'package:http/http.dart' as http;
 
+class DrivePdfFile {
+  final String id;
+  final String name;
+  final String webViewLink;
+  final DateTime? createdTime;
+  final DateTime? modifiedTime;
+  final List<String> parents;
+
+  const DrivePdfFile({
+    required this.id,
+    required this.name,
+    required this.webViewLink,
+    this.createdTime,
+    this.modifiedTime,
+    this.parents = const [],
+  });
+}
+
 class GDriveService implements StorageService {
   final drive.DriveApi _api;
   final String? _uploadFolderId;
@@ -95,5 +113,104 @@ class GDriveService implements StorageService {
       print('GDriveService: スタックトレース: $stackTrace');
       rethrow; // AppServiceでエラーを捕捉できるように再スロー
     }
+  }
+
+  /// Google Drive 内の PDF ファイル一覧を取得する（ページネーション対応）
+  Future<List<DrivePdfFile>> listPdfFiles({String? folderId}) =>
+      _listFilesByMimeQuery(
+        mimeQuery: "mimeType = 'application/pdf'",
+        folderId: folderId,
+      );
+
+  /// Google Drive 内の画像ファイル（JPG/PNG）一覧を取得する（ページネーション対応）
+  Future<List<DrivePdfFile>> listImageFiles({String? folderId}) =>
+      _listFilesByMimeQuery(
+        mimeQuery: "(mimeType = 'image/jpeg' or mimeType = 'image/png')",
+        folderId: folderId,
+      );
+
+  Future<List<DrivePdfFile>> _listFilesByMimeQuery({
+    required String mimeQuery,
+    String? folderId,
+  }) async {
+    final targetFolderId = folderId?.trim();
+    final queryParts = <String>[
+      mimeQuery,
+      'trashed = false',
+      if (targetFolderId != null && targetFolderId.isNotEmpty)
+        "'${targetFolderId.replaceAll("'", "\\'")}' in parents",
+    ];
+    final query = queryParts.join(' and ');
+
+    final results = <DrivePdfFile>[];
+    String? pageToken;
+
+    do {
+      final fileList = await _api.files.list(
+        q: query,
+        spaces: 'drive',
+        pageSize: 100,
+        pageToken: pageToken,
+        $fields:
+            'nextPageToken, files(id, name, webViewLink, createdTime, modifiedTime, parents)',
+      );
+
+      for (final file in fileList.files ?? const <drive.File>[]) {
+        final id = file.id;
+        if (id == null || id.isEmpty) continue;
+        results.add(
+          DrivePdfFile(
+            id: id,
+            name: file.name ?? '',
+            webViewLink: file.webViewLink ??
+                'https://drive.google.com/file/d/$id/view',
+            createdTime: file.createdTime,
+            modifiedTime: file.modifiedTime,
+            parents: file.parents ?? const [],
+          ),
+        );
+      }
+
+      pageToken = fileList.nextPageToken;
+    } while (pageToken != null && pageToken.isNotEmpty);
+
+    return results;
+  }
+
+  /// ファイルの公開読み取り権限と webViewLink を取得・確保する
+  Future<String> ensurePublicWebViewLink(String fileId) async {
+    try {
+      await _api.permissions.create(
+        drive.Permission()
+          ..role = 'reader'
+          ..type = 'anyone',
+        fileId,
+      );
+    } catch (e) {
+      // 既に権限が付与されている場合などは警告に留める
+      print('GDriveService: 公開権限の設定をスキップ/警告 ($fileId): $e');
+    }
+
+    final file = await _api.files.get(fileId, $fields: 'webViewLink') as drive.File;
+    return file.webViewLink ?? 'https://drive.google.com/file/d/$fileId/view';
+  }
+
+  /// Google Drive 上のファイルをローカルにダウンロードする
+  Future<io.File> downloadFile({
+    required String fileId,
+    required io.File destination,
+  }) async {
+    final media = await _api.files.get(
+      fileId,
+      downloadOptions: drive.DownloadOptions.fullMedia,
+    ) as drive.Media;
+
+    final sink = destination.openWrite();
+    try {
+      await media.stream.pipe(sink);
+    } finally {
+      await sink.close();
+    }
+    return destination;
   }
 }
