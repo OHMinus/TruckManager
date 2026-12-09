@@ -321,7 +321,7 @@ class _CalendarPageState extends State<CalendarPage> {
                           ),
                           title: Text(order.objectName.isNotEmpty ? order.objectName : 'Unknown Event'),
                           subtitle: Text(
-                            '${order.isInvoice ? "請求書" : "トラック予約"} | Price: ${order.price} | State: ${model.StateJp[order.state] ?? order.state.name}',
+                            '${order.isInvoice ? (order.state == model.State.paid ? "領収書" : "請求書") : "トラック予約"} | Price: ${order.price} | State: ${model.StateJp[order.state] ?? order.state.name}',
                           ),
                           onTap: () {
                             context.go('/order/${order.id}');
