@@ -62,6 +62,9 @@ final GoRouter _router = GoRouter(
           builder: (BuildContext context, GoRouterState state) {
             return InvoiceUploaderPage(
               initialOrderId: state.uri.queryParameters['orderId'],
+              editOrderId: state.uri.queryParameters['editId'],
+              initialDate: state.uri.queryParameters['date'],
+              initialStateName: state.uri.queryParameters['state'],
             );
           },
         ),
