@@ -14,8 +14,17 @@ import '../services/watermark_service.dart';
 
 class InvoiceUploaderPage extends StatefulWidget {
   final String? initialOrderId;
+  final String? editOrderId;
+  final String? initialDate;
+  final String? initialStateName;
 
-  const InvoiceUploaderPage({super.key, this.initialOrderId});
+  const InvoiceUploaderPage({
+    super.key,
+    this.initialOrderId,
+    this.editOrderId,
+    this.initialDate,
+    this.initialStateName,
+  });
 
   @override
   State<InvoiceUploaderPage> createState() => _InvoiceUploaderPageState();
@@ -49,6 +58,11 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
   bool _showLowAmountWarning = false;
 
   model.State _selectedState = model.State.unpaid;
+  String? _editingOrderId;
+  String _previousParentOrderId = '';
+  String? _existingImageBase64;
+  String? _existingImageUrl;
+  String _existingInvoiceImgPath = '';
   List<OrderRecord> _allTruckOrders = [];
   List<TruckOrderCandidate> _candidates = [];
   String? _selectedTruckOrderId;
@@ -56,10 +70,29 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
   @override
   void initState() {
     super.initState();
-    _dateController.text = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    final parsedInitial =
+        FirestoreService.parseFlexibleDate(widget.initialDate);
+    _dateController.text = parsedInitial != null
+        ? DateFormat('yyyy-MM-dd').format(parsedInitial)
+        : DateFormat('yyyy-MM-dd').format(DateTime.now());
     _dateController.addListener(_recalculateCandidates);
+    final requestedState = _parseState(widget.initialStateName);
+    if (requestedState != null) {
+      _selectedState = requestedState;
+    }
+    _editingOrderId = widget.editOrderId?.trim().isNotEmpty == true
+        ? widget.editOrderId!.trim()
+        : null;
     _selectedTruckOrderId = widget.initialOrderId;
     _loadTruckOrders();
+  }
+
+  model.State? _parseState(String? name) {
+    if (name == null || name.isEmpty) return null;
+    for (final s in model.State.values) {
+      if (s.name == name) return s;
+    }
+    return null;
   }
 
   @override
@@ -83,7 +116,70 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
       _allTruckOrders = orders;
       _isLoadingOrders = false;
     });
+    if (_editingOrderId != null) {
+      final record =
+          await _firestoreService.getOrderRecordById(_editingOrderId!);
+      if (record != null && mounted) {
+        _applyExistingRecord(
+          record,
+          overrideState: _parseState(widget.initialStateName),
+        );
+      }
+    }
     _recalculateCandidates();
+  }
+
+  void _applyExistingRecord(
+    OrderRecord record, {
+    model.State? overrideState,
+  }) {
+    final c = record.capsule;
+    final raw = record.raw;
+    final receiptDate = raw['receiptDate']?.toString().trim() ?? '';
+    final invoiceDate = raw['invoiceDate']?.toString().trim() ?? '';
+    final effectiveDate = receiptDate.isNotEmpty
+        ? receiptDate
+        : (invoiceDate.isNotEmpty ? invoiceDate : c.date);
+    final issuer = (raw['receiptIssuer']?.toString().trim() ?? '').isNotEmpty
+        ? raw['receiptIssuer'].toString().trim()
+        : (raw['myCompany']?.toString().trim() ?? '');
+    final rawAmount =
+        raw['receiptAmount'] ?? raw['totalAmount'] ?? c.price;
+    final parsedAmount = int.tryParse(
+      rawAmount.toString().replaceAll(RegExp(r'[^0-9]'), ''),
+    );
+    final parentId = c.parentOrderId.isNotEmpty
+        ? c.parentOrderId
+        : (raw['relatedOrderId']?.toString().trim() ?? '');
+
+    setState(() {
+      if (effectiveDate.isNotEmpty) {
+        _dateController.text = effectiveDate;
+      }
+      if (parsedAmount != null && parsedAmount > 0) {
+        _amountController.text = parsedAmount.toString();
+      }
+      _companyController.text = issuer;
+      _objectNameController.text = c.objectName;
+      _invoiceNumberController.text = raw['invoiceNumber']?.toString() ?? '';
+      _clientNameController.text = raw['clientName']?.toString() ?? '';
+      _reserverController.text = c.reserver;
+      _selectedState = overrideState ??
+          (c.state == model.State.unknown ? model.State.unpaid : c.state);
+      _previousParentOrderId = parentId;
+      if (_selectedTruckOrderId == null || _selectedTruckOrderId!.isEmpty) {
+        _selectedTruckOrderId = parentId.isNotEmpty ? parentId : null;
+      }
+      final base64Str = (raw['receiptImageBase64']?.toString().trim() ?? '').isNotEmpty
+          ? raw['receiptImageBase64'].toString().trim()
+          : (raw['invoiceImageBase64']?.toString().trim() ?? '');
+      _existingImageBase64 = base64Str.isNotEmpty ? base64Str : null;
+      final urlStr = (raw['receiptUrl']?.toString().trim() ?? '').isNotEmpty
+          ? raw['receiptUrl'].toString().trim()
+          : (raw['imageUrl']?.toString().trim() ?? '');
+      _existingImageUrl = urlStr.isNotEmpty ? urlStr : null;
+      _existingInvoiceImgPath = raw['invoiceImgPath']?.toString().trim() ?? '';
+    });
   }
 
   void _recalculateCandidates() {
@@ -230,14 +326,17 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
         linkedName = matched.isNotEmpty ? matched.first.capsule.objectName : '';
       }
 
+      final isPaid = _selectedState == model.State.paid;
+      final kindLabel = isPaid ? '領収書' : '請求書';
+
       String objectName = _objectNameController.text.trim();
       if (objectName.isEmpty) {
         if (company.isNotEmpty) {
-          objectName = '$company 請求書';
+          objectName = '$company $kindLabel';
         } else if (linkedName.isNotEmpty) {
-          objectName = '$linkedName 関連請求書';
+          objectName = '$linkedName 関連$kindLabel';
         } else {
-          objectName = '請求書 ($dateStr)';
+          objectName = '$kindLabel ($dateStr)';
         }
       }
 
@@ -249,7 +348,8 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
       if (_imageBytes != null) {
         final reserver = _reserverController.text.trim();
         final watermarkLines = <String>[
-          '内容: $objectName',
+          '種別: $kindLabel',
+          '案件: $objectName',
           if (company.isNotEmpty) '発行: $company',
           '日付: $dateStr  金額: ¥${NumberFormat('#,###').format(amount)}',
           if (reserver.isNotEmpty) '担当: $reserver',
@@ -269,8 +369,9 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
         final safeName = objectName
             .replaceAll(RegExp(r'[\\/:*?"<>|\s]+'), '_')
             .replaceAll(RegExp(r'^_+|_+$'), '');
+        final prefix = isPaid ? 'Receipt' : 'Invoice';
         final uploadName =
-            'Invoice_${dateStr}_${safeName.isNotEmpty ? safeName : 'upload'}.png';
+            '${prefix}_${dateStr}_${safeName.isNotEmpty ? safeName : 'upload'}.png';
 
         driveUrl = await _gdriveService.uploadImage(
           fileName: uploadName,
@@ -288,13 +389,17 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
         }
       }
 
+      final effectiveDriveUrl = driveUrl ?? _existingImageUrl;
+      final effectiveBase64 = imageBase64 ?? _existingImageBase64;
+
       final invoice = model.InvoiceCapsule(
         clientName: _clientNameController.text.trim(),
         myCompany: company,
         invoiceDate: dateStr,
         totalAmount: amount,
         invoiceNumber: _invoiceNumberController.text.trim(),
-        invoiceImgPath: driveUrl ?? (_selectedImage?.name ?? ''),
+        invoiceImgPath:
+            driveUrl ?? (_selectedImage?.name ?? _existingInvoiceImgPath),
         relatedOrderId: parentId,
       );
 
@@ -310,12 +415,14 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
         capsuleType: 'invoice',
       );
 
-      final newId = await _firestoreService.saveInvoiceAndLinkToOrder(
+      final savedId = await _firestoreService.saveInvoiceAndLinkToOrder(
+        existingOrderId: _editingOrderId,
         invoice: invoice,
         order: order,
         parentOrderId: parentId,
-        invoiceImageBase64: imageBase64,
-        imageUrl: driveUrl,
+        previousParentOrderId: _previousParentOrderId,
+        invoiceImageBase64: effectiveBase64,
+        imageUrl: effectiveDriveUrl,
       );
 
       if (!mounted) return;
@@ -327,9 +434,11 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
       } else if (driveWarning != null) {
         statusMsg = 'Firestore に保存しました（Google Drive 保存失敗: $driveWarning）';
       } else if (imageSkippedForSize) {
-        statusMsg = '請求書を保存しました（画像サイズが大きいためインライン画像は省略されました）';
+        statusMsg = '$kindLabelを保存しました（画像サイズが大きいためインライン画像は省略されました）';
       } else {
-        statusMsg = '請求書カプセルを保存しました。';
+        statusMsg = _editingOrderId != null
+            ? '$kindLabelカプセルを更新しました。'
+            : '$kindLabelカプセルを保存しました。';
       }
 
       ScaffoldMessenger.of(context).showSnackBar(
@@ -339,10 +448,11 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
         ),
       );
 
-      if (widget.initialOrderId != null && Navigator.of(context).canPop()) {
-        Navigator.of(context).pop(true);
+      if ((widget.initialOrderId != null || _editingOrderId != null) &&
+          Navigator.of(context).canPop()) {
+        Navigator.of(context).pop(savedId);
       } else {
-        context.pushReplacement('/order/$newId');
+        context.pushReplacement('/order/$savedId');
       }
     } catch (e) {
       if (!mounted) return;
@@ -372,9 +482,9 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     return Scaffold(
       backgroundColor: Colors.grey[100],
       appBar: AppBar(
-        title: const Text(
-          '請求書アップロード',
-          style: TextStyle(fontWeight: FontWeight.bold),
+        title: Text(
+          _editingOrderId != null ? '領収書・請求書を編集' : '領収書・請求書アップロード',
+          style: const TextStyle(fontWeight: FontWeight.bold),
         ),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
       ),
@@ -404,7 +514,11 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
                       )
                     : const Icon(Icons.cloud_upload),
                 label: Text(
-                  _isSaving ? '保存・連携中...' : '請求書Capsuleを保存・連携する',
+                  _isSaving
+                      ? '保存・連携中...'
+                      : (_editingOrderId != null
+                          ? '領収書・請求書を更新する'
+                          : '領収書・請求書Capsuleを保存・連携する'),
                   style: const TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.bold,
@@ -469,6 +583,24 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
                     label: const Text('クリア'),
                   ),
                 ],
+              ),
+              const SizedBox(height: 8),
+            ] else if (_existingImageBase64 != null) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  color: Colors.grey[200],
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  child: Image.memory(
+                    base64Decode(_existingImageBase64!),
+                    fit: BoxFit.contain,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '登録済みの画像（新しい画像を選択すると差し替わります）',
+                style: TextStyle(color: Colors.grey[700], fontSize: 12),
               ),
               const SizedBox(height: 8),
             ] else
