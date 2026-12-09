@@ -156,16 +156,24 @@ class PdfService {
   }
 
   Future<String> _extractTextWithPdfToText(File pdfFile) async {
-    final result = await Process.run('pdftotext', [pdfFile.path, '-layout']);
-    if (result.exitCode != 0) {
-      print("pdftotext stderr: ${result.stderr}");
+    try {
+      final result = await Process.run('pdftotext', [pdfFile.path, '-layout']);
+      if (result.exitCode != 0) {
+        print("pdftotext stderr: ${result.stderr}");
+        return "";
+      }
+      final fileName = path.basenameWithoutExtension(pdfFile.path);
+      final fileDir = path.dirname(pdfFile.path);
+      final outcomeFilePath = path.join(fileDir, "$fileName.txt");
+      final outcomeFile = File(outcomeFilePath);
+      if (!await outcomeFile.exists()) {
+        return "";
+      }
+      return await outcomeFile.readAsString();
+    } catch (e) {
+      print("pdftotext execution failed ($e), falling back to Gemini OCR.");
       return "";
     }
-    final fileName = path.basenameWithoutExtension(pdfFile.path);
-    final fileDir = path.dirname(pdfFile.path);
-    final outcomeFilePath = path.join(fileDir, "$fileName.txt");
-    final outcome = await File(outcomeFilePath).readAsString();
-    return outcome;
   }
 
   Future<String> _extractTextWithGemini(File pdfFile) async {

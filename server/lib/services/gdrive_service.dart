@@ -13,6 +13,8 @@ class DrivePdfFile {
   final DateTime? createdTime;
   final DateTime? modifiedTime;
   final List<String> parents;
+  final String? md5Checksum;
+  final int? size;
 
   const DrivePdfFile({
     required this.id,
@@ -21,6 +23,8 @@ class DrivePdfFile {
     this.createdTime,
     this.modifiedTime,
     this.parents = const [],
+    this.md5Checksum,
+    this.size,
   });
 }
 
@@ -151,8 +155,10 @@ class GDriveService implements StorageService {
         spaces: 'drive',
         pageSize: 100,
         pageToken: pageToken,
+        supportsAllDrives: true,
+        includeItemsFromAllDrives: true,
         $fields:
-            'nextPageToken, files(id, name, webViewLink, createdTime, modifiedTime, parents)',
+            'nextPageToken, files(id, name, webViewLink, createdTime, modifiedTime, parents, md5Checksum, size)',
       );
 
       for (final file in fileList.files ?? const <drive.File>[]) {
@@ -167,6 +173,8 @@ class GDriveService implements StorageService {
             createdTime: file.createdTime,
             modifiedTime: file.modifiedTime,
             parents: file.parents ?? const [],
+            md5Checksum: file.md5Checksum,
+            size: file.size != null ? int.tryParse(file.size!) : null,
           ),
         );
       }
@@ -212,5 +220,14 @@ class GDriveService implements StorageService {
       await sink.close();
     }
     return destination;
+  }
+
+  /// Google Drive 上のファイルをゴミ箱へ移動する
+  Future<void> trashFile(String fileId) async {
+    await _api.files.update(
+      drive.File()..trashed = true,
+      fileId,
+      supportsAllDrives: true,
+    );
   }
 }

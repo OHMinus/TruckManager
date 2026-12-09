@@ -15,6 +15,8 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
 
   final List<String> ensuredPublicIds = [];
   final List<Map<String, dynamic>> savedWrites = [];
+  final List<Map<String, String>> deletedDocs = [];
+  final List<String> trashedDriveIds = [];
   int uploadImageCount = 0;
 
   FakeDrivePdfReconnectGateway({
@@ -111,6 +113,19 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
       'docId': docId,
       'data': Map<String, dynamic>.from(data),
     });
+  }
+
+  @override
+  Future<void> deleteDocument({
+    required String collectionId,
+    required String docId,
+  }) async {
+    deletedDocs.add({'collectionId': collectionId, 'docId': docId});
+  }
+
+  @override
+  Future<void> trashDriveFile(String fileId) async {
+    trashedDriveIds.add(fileId);
   }
 }
 
@@ -399,13 +414,12 @@ void main() {
 
       final secondWrite = gateway.savedWrites[1];
       expect(secondWrite['collectionId'], 'orders');
-      expect(secondWrite['data']['capsuleType'], 'invoice');
+      expect(secondWrite['docId'], 'truck-0520');
+      expect(secondWrite['data']['capsuleType'], 'truck');
       expect(secondWrite['data']['date'], '2026-05-20');
       expect(secondWrite['data']['price'], '48000');
       expect(secondWrite['data']['objectName'], 'サンプル大学公演');
-      expect(secondWrite['data']['parentOrderId'], 'truck-0520');
       expect(secondWrite['data']['isLineSent'], isTrue);
-      expect(secondWrite['data']['reconnectedFromDrive'], isTrue);
       expect(
         secondWrite['data']['pdfUrl'],
         'https://drive.google.com/file/d/orphan-create-new/view?usp=drivesdk',
@@ -736,6 +750,155 @@ void main() {
       expect(html, contains('Invoice_2026/10/3.pdf'));
       expect(html, contains('Z15608'));
       expect(html, contains('¥32000'));
+    });
+
+    test('consolidates linked Rent-A-Car child invoice into parent truck capsule and deletes child', () async {
+      final gateway = FakeDrivePdfReconnectGateway(
+        drivePdfs: [
+          DrivePdfFile(
+            id: 'pdf-z15608',
+            name: 'Invoice_2026/10/3.pdf',
+            webViewLink: 'https://drive.google.com/file/d/pdf-z15608/view',
+          ),
+        ],
+        collections: {
+          'orders': [
+            {
+              'id': 'Z15608',
+              'date': '2026-10-03',
+              'price': '不明',
+              'state': 'reserved',
+              'capsuleType': 'truck',
+              'departureDate': '2026/10/03 08:00',
+              'relatedInvoiceIds': ['child-inv-1'],
+            },
+            {
+              'id': 'child-inv-1',
+              'date': '2026-10-03',
+              'price': '32000',
+              'state': 'unpaid',
+              'capsuleType': 'invoice',
+              'parentOrderId': 'Z15608',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-z15608/view',
+              'reconnectedFromDrive': true,
+            },
+          ],
+          'invoices': [],
+          'payment/matched/records': [],
+          'payment/unmatched/records': [],
+        },
+      );
+
+      final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
+      final summary = await workflow.run(
+        collectionId: 'orders',
+        generateWatermarkImage: false,
+      );
+
+      expect(summary.consolidatedTruckCount, 1);
+      expect(gateway.savedWrites.length, 1);
+      expect(gateway.savedWrites.single['docId'], 'Z15608');
+      expect(gateway.savedWrites.single['data']['price'], '32000');
+      expect(gateway.savedWrites.single['data']['state'], 'unpaid');
+      expect(gateway.savedWrites.single['data']['relatedInvoiceIds'], isEmpty);
+      expect(
+        gateway.savedWrites.single['data']['pdfUrl'],
+        'https://drive.google.com/file/d/pdf-z15608/view',
+      );
+      expect(gateway.deletedDocs, [
+        {'collectionId': 'orders', 'docId': 'child-inv-1'},
+      ]);
+    });
+
+    test('discards older duplicate PDFs with same date and content, keeping only the newest', () async {
+      final gateway = FakeDrivePdfReconnectGateway(
+        drivePdfs: [
+          DrivePdfFile(
+            id: 'pdf-old',
+            name: 'Invoice_2026/10/3.pdf',
+            webViewLink: 'https://drive.google.com/file/d/pdf-old/view',
+            modifiedTime: DateTime.utc(2026, 10, 3, 10, 0),
+            md5Checksum: 'abc123',
+            size: 12000,
+          ),
+          DrivePdfFile(
+            id: 'pdf-new',
+            name: 'Invoice_2026/10/3.pdf',
+            webViewLink: 'https://drive.google.com/file/d/pdf-new/view',
+            modifiedTime: DateTime.utc(2026, 10, 4, 10, 0),
+            md5Checksum: 'abc123',
+            size: 12000,
+          ),
+        ],
+        collections: {
+          'orders': [
+            {
+              'id': 'Z15608',
+              'date': '2026-10-03',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-old/view',
+              'capsuleType': 'truck',
+            },
+          ],
+          'invoices': [],
+          'payment/matched/records': [],
+          'payment/unmatched/records': [],
+        },
+      );
+
+      final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
+      final summary = await workflow.run(
+        collectionId: 'orders',
+        generateWatermarkImage: false,
+      );
+
+      expect(summary.discardedDuplicatesCount, 1);
+      expect(gateway.trashedDriveIds, ['pdf-old']);
+      expect(gateway.savedWrites.single['docId'], 'Z15608');
+      expect(
+        gateway.savedWrites.single['data']['pdfUrl'],
+        'https://drive.google.com/file/d/pdf-new/view?usp=drivesdk',
+      );
+    });
+
+    test('validateOrderCapsules detects malformed capsules and renders them in HTML report', () {
+      final issues = DrivePdfReconnectWorkflow.validateOrderCapsules([
+        {
+          'id': 'broken-inv',
+          'capsuleType': 'invoice',
+          'parentOrderId': 'missing-parent',
+          'state': 'invalid_state',
+          'date': '',
+          'price': '0',
+          'objectName': '',
+        },
+        {
+          'id': 'valid-truck',
+          'capsuleType': 'truck',
+          'state': 'reserved',
+          'date': '2026-10-03',
+          'price': '不明',
+          'objectName': '定期演奏会',
+        },
+      ]);
+
+      expect(issues.length, 1);
+      expect(issues.single.orderId, 'broken-inv');
+      expect(issues.single.severity, 'error');
+
+      final html = DrivePdfReconnectWorkflow.buildReconnectHtmlReport(
+        ReconnectSummary(
+          totalDrivePdfs: 0,
+          alreadyLinkedCount: 0,
+          orphanedCount: 0,
+          results: const [],
+          capsuleIssues: issues,
+        ),
+        dryRun: true,
+      );
+
+      expect(html, contains('Capsule Integrity Check (1)'));
+      expect(html, contains('broken-inv'));
+      expect(html, contains('parentOrderId (missing-parent)'));
     });
 
     test('pairs Invoice_2025/12/7.pdf with Invoice_2025/12/7.jpg for orphan without touching already-linked orders', () async {

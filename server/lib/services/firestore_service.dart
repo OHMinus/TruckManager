@@ -242,4 +242,17 @@ Future<void> saveDocument({
 
     return results;
   }
+
+  /// 指定されたドキュメントを削除する
+  Future<void> deleteDocument({
+    required String collectionId,
+    required String docId,
+  }) async {
+    final rootParent = 'projects/$_project/databases/$_collection/documents';
+    final normalizedCollection = collectionId.replaceAll(RegExp(r'^/+|/+$'), '');
+    final safeDocId = docId.replaceAll('/', '-');
+    await _api.projects.databases.documents.delete(
+      '$rootParent/$normalizedCollection/$safeDocId',
+    );
+  }
 }
