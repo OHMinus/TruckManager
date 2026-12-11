@@ -420,18 +420,20 @@ class _EventBillingPageState extends State<EventBillingPage> {
                 ),
               ],
             ),
-            const Divider(height: 22),
+            Divider(height: isDesktop ? 22 : 14),
             const Row(
               children: [
                 Icon(Icons.event_note_rounded,
                     size: 18, color: Color(0xFF4F46E5)),
                 SizedBox(width: 6),
-                Text(
-                  'Event Name (イベント名) で絞り込み',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF334155),
+                Expanded(
+                  child: Text(
+                    'Event Name (イベント名) で絞り込み',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF334155),
+                    ),
                   ),
                 ),
               ],
@@ -468,6 +470,8 @@ class _EventBillingPageState extends State<EventBillingPage> {
                       padding: const EdgeInsets.only(right: 6),
                       child: ChoiceChip(
                         label: const Text('すべて'),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         selected: _selectedExactEvent == null &&
                             _eventQueryController.text.trim().isEmpty,
                         onSelected: (_) {
@@ -484,6 +488,9 @@ class _EventBillingPageState extends State<EventBillingPage> {
                         padding: const EdgeInsets.only(right: 6),
                         child: ChoiceChip(
                           label: Text(name),
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
                           selected: isSelected,
                           onSelected: (selected) {
                             setState(() {
@@ -502,7 +509,7 @@ class _EventBillingPageState extends State<EventBillingPage> {
                 ),
               ),
             ],
-            const Divider(height: 22),
+            Divider(height: isDesktop ? 22 : 14),
             Wrap(
               spacing: 10,
               runSpacing: 8,
@@ -523,8 +530,8 @@ class _EventBillingPageState extends State<EventBillingPage> {
                   runSpacing: 6,
                   children: [
                     _typeChip(BillingTypeFilter.all, '全種別'),
-                    _typeChip(BillingTypeFilter.truckOnly, 'トラック'),
-                    _typeChip(BillingTypeFilter.invoiceOnly, '請求書'),
+                    _typeChip(BillingTypeFilter.truckOnly, 'レンタカー単体'),
+                    _typeChip(BillingTypeFilter.invoiceOnly, '関連費用'),
                   ],
                 ),
                 Container(
@@ -577,6 +584,9 @@ class _EventBillingPageState extends State<EventBillingPage> {
       selected: _preset == preset,
       onSelected: (_) => _selectPreset(preset),
       visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
     );
   }
 
@@ -586,6 +596,9 @@ class _EventBillingPageState extends State<EventBillingPage> {
       selected: _statusFilter == filter,
       onSelected: (_) => setState(() => _statusFilter = filter),
       visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
     );
   }
 
@@ -595,6 +608,9 @@ class _EventBillingPageState extends State<EventBillingPage> {
       selected: _typeFilter == filter,
       onSelected: (_) => setState(() => _typeFilter = filter),
       visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
     );
   }
 
@@ -712,6 +728,16 @@ class _EventBillingPageState extends State<EventBillingPage> {
             spacing: 10,
             runSpacing: 8,
             children: [
+              _HeroKpiChip(
+                label: 'レンタカー単体',
+                value: formatYen(summary.rentacarAmount),
+                dotColor: const Color(0xFF93C5FD),
+              ),
+              _HeroKpiChip(
+                label: '関連費用',
+                value: formatYen(summary.relatedAmount),
+                dotColor: const Color(0xFFFDE047),
+              ),
               _HeroKpiChip(
                 label: '支払済み合計',
                 value: formatYen(summary.paidAmount),
@@ -905,7 +931,7 @@ class _EventBillingPageState extends State<EventBillingPage> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              '$dateSpan ・ ${group.itemCount}件 (トラック${group.truckCount} / 請求書${group.invoiceCount})',
+                              '$dateSpan ・ ${group.itemCount}件 (レンタカー${group.truckCount} / 関連${group.invoiceCount})',
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: Color(0xFF64748B),
@@ -954,6 +980,16 @@ class _EventBillingPageState extends State<EventBillingPage> {
                     spacing: 8,
                     runSpacing: 4,
                     children: [
+                      if (group.rentacarAmount > 0)
+                        _AmountPill(
+                          label: 'レンタカー ${formatYen(group.rentacarAmount)}',
+                          color: const Color(0xFF4F46E5),
+                        ),
+                      if (group.relatedAmount > 0)
+                        _AmountPill(
+                          label: '関連費用 ${formatYen(group.relatedAmount)}',
+                          color: const Color(0xFF0F766E),
+                        ),
                       if (group.paidAmount > 0)
                         _AmountPill(
                           label: '支払済 ${formatYen(group.paidAmount)}',

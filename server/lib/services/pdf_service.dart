@@ -9,6 +9,22 @@ import 'package:shared/capsules.dart';
 import 'package:truck_manager/services/download.dart';
 import 'package:path/path.dart' as path;
 
+class MechanicalOcrResult {
+  final InvoiceCapsule invoice;
+  final String method; // 'pdftotext' | 'tesseract' | 'none'
+  final String rawText;
+  final List<String> matchedAmountLines;
+
+  const MechanicalOcrResult({
+    required this.invoice,
+    required this.method,
+    required this.rawText,
+    this.matchedAmountLines = const [],
+  });
+
+  int get totalAmount => invoice.totalAmount;
+}
+
 class PdfService {
   static const List<String> _geminiModels = [
     'gemini-4-hydrogen',
@@ -143,6 +159,120 @@ class PdfService {
     }
 
     return invoice;
+  }
+
+  /// 金額・合計に関連する行を機械的に抽出する
+  static List<String> extractRelevantAmountLines(
+    String rawText, {
+    int maxLines = 8,
+  }) {
+    if (rawText.trim().isEmpty || maxLines <= 0) return const [];
+    final pattern = RegExp(
+      r'([¥￥]|円|合計|請求|領収|精算|お支払|小計|消費税)',
+    );
+    final result = <String>[];
+    final seen = <String>{};
+    for (final rawLine in rawText.split('\n')) {
+      final line = rawLine.trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (line.isEmpty) continue;
+      if (!pattern.hasMatch(line)) continue;
+      if (seen.add(line)) {
+        result.add(line);
+        if (result.length >= maxLines) break;
+      }
+    }
+    return result;
+  }
+
+  /// AI を使わず、pdftotext および必要に応じて pdftoppm + tesseract で機械的に PDF を OCR する
+  Future<MechanicalOcrResult> extractInvoiceMechanical(File sourcePdf) async {
+    final text = await _extractTextWithPdfToText(sourcePdf);
+    final pdfTextInvoice = InvoiceCapsule.fromPdfText(text);
+    final pdfTextLines = extractRelevantAmountLines(text);
+
+    if (pdfTextInvoice.totalAmount > 0) {
+      return MechanicalOcrResult(
+        invoice: pdfTextInvoice,
+        method: 'pdftotext',
+        rawText: text,
+        matchedAmountLines: pdfTextLines,
+      );
+    }
+
+    // pdftotext で金額が取得できなかった場合は、画像化 + tesseract で機械的 OCR を試みる
+    Directory? ocrTmpDir;
+    try {
+      ocrTmpDir = await Directory.systemTemp.createTemp('pdf_mech_ocr_');
+      final prefix = path.join(ocrTmpDir.path, 'page');
+      final ppmResult = await Process.run('pdftoppm', [
+        '-png',
+        '-r',
+        '300',
+        sourcePdf.path,
+        prefix,
+      ]);
+
+      if (ppmResult.exitCode == 0) {
+        final pngFiles = ocrTmpDir
+            .listSync()
+            .whereType<File>()
+            .where((f) => f.path.toLowerCase().endsWith('.png'))
+            .toList()
+          ..sort((a, b) => a.path.compareTo(b.path));
+
+        if (pngFiles.isNotEmpty) {
+          final ocrBuffer = StringBuffer();
+          for (final png in pngFiles) {
+            try {
+              final tessResult = await Process.run('tesseract', [
+                png.path,
+                'stdout',
+                '-l',
+                'jpn+eng',
+              ]);
+              if (tessResult.exitCode == 0) {
+                final stdoutText = (tessResult.stdout ?? '').toString();
+                if (stdoutText.trim().isNotEmpty) {
+                  ocrBuffer.writeln(stdoutText);
+                }
+              }
+            } catch (_) {
+              // tesseract 未導入環境ではスキップ
+              break;
+            }
+          }
+
+          final ocrText = ocrBuffer.toString();
+          if (ocrText.trim().isNotEmpty) {
+            final ocrInvoice = InvoiceCapsule.fromPdfText(ocrText);
+            final ocrLines = extractRelevantAmountLines(ocrText);
+            if (ocrInvoice.totalAmount > 0 || text.trim().isEmpty) {
+              return MechanicalOcrResult(
+                invoice: ocrInvoice,
+                method: 'tesseract',
+                rawText: ocrText,
+                matchedAmountLines: ocrLines,
+              );
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // pdftoppm/tesseract 失敗時は pdftotext の結果へフォールバック
+    } finally {
+      if (ocrTmpDir != null && await ocrTmpDir.exists()) {
+        try {
+          await ocrTmpDir.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
+
+    return MechanicalOcrResult(
+      invoice: pdfTextInvoice,
+      method: text.trim().isNotEmpty ? 'pdftotext' : 'none',
+      rawText: text,
+      matchedAmountLines: pdfTextLines,
+    );
   }
 
   Future<InvoiceCapsule> processToJpgWithWatermark(

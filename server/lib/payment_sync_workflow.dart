@@ -141,10 +141,21 @@ class PaymentSyncWorkflow {
   })  : _line = line,
         _aiCallerOverride = aiCaller;
 
+  Future<String> _readAssetOrDefault(String key, String fallback) async {
+    try {
+      return await AssetLoader.readAsset(key);
+    } catch (_) {
+      return fallback;
+    }
+  }
+
   Future<void> run({String? mailQuery}) async {
     print('Payment sync workflow started.');
     try {
-      final collectionId = await AssetLoader.readAsset('FIRESTORE_COLLECTION');
+      final ordersCollectionId =
+          await AssetLoader.readAsset('FIRESTORE_COLLECTION');
+      final invoicesCollectionId = await _readAssetOrDefault(
+          'FIRESTORE_INVOICES_COLLECTION', 'invoices');
       final query = mailQuery ?? 'is:unread subject:("入金のお知らせ")';
 
       final messages = await _gmail.fetchMessageList(query);
@@ -155,8 +166,14 @@ class PaymentSyncWorkflow {
 
       print('Found ${messages.length} deposit notification emails.');
 
-      // 1. Firestore から未払い（state == unpaid）の OrderCapsule 一覧を取得
-      final unpaidOrders = await _fetchUnpaidOrders(collectionId);
+      // 1. Firestore (invoices + orders) から未払い（state == unpaid）の OrderCapsule 一覧を取得
+      final fetched = await _fetchUnpaidOrders(
+        ordersCollectionId: ordersCollectionId,
+        invoicesCollectionId: invoicesCollectionId,
+      );
+      final unpaidOrders = fetched.orders;
+      final collectionByOrderId = fetched.collectionByOrderId;
+      final rawByOrderId = fetched.rawByOrderId;
       print('Loaded ${unpaidOrders.length} unpaid orders for matching.');
 
       final Set<String> alreadyMatchedOrderIds = {};
@@ -212,9 +229,13 @@ class PaymentSyncWorkflow {
                 '${messageId}_${match.depositIndex}_${match.orderId}';
             final matchedDocPath = '$matchedCollectionPath/$matchedDocId';
 
+            final targetCollection =
+                collectionByOrderId[match.orderId] ?? ordersCollectionId;
+            final matchedRaw = rawByOrderId[match.orderId] ?? const {};
+
             // 注文を支払済みに更新（payment/matched への逆引きIDも保持）
             await _firestore.saveDocument(
-              collectionId: collectionId,
+              collectionId: targetCollection,
               docId: match.orderId,
               data: {
                 'state': State.paid.name,
@@ -234,16 +255,26 @@ class PaymentSyncWorkflow {
             if (matchedOrder.isInvoice &&
                 matchedOrder.parentOrderId.isNotEmpty) {
               final parentDoc = await _firestore.getDocument(
-                collectionId: collectionId,
+                collectionId: ordersCollectionId,
                 docId: matchedOrder.parentOrderId,
               );
               if (parentDoc != null) {
+                final isRentacar = (matchedRaw['invoiceCategory']
+                            ?.toString()
+                            .trim() ==
+                        'rentacar') ||
+                    (matchedRaw['myCompany']?.toString() ?? '')
+                        .contains('ニッポンレンタカー');
                 await _firestore.saveDocument(
-                  collectionId: collectionId,
+                  collectionId: ordersCollectionId,
                   docId: matchedOrder.parentOrderId,
                   data: {
                     'lastPaidInvoiceId': match.orderId,
                     'lastInvoicePaidAt': deposit.depositDate,
+                    if (isRentacar) ...{
+                      'state': State.paid.name,
+                      'percentage': '100%',
+                    },
                     'lastUpdated': nowIso,
                   },
                 );
@@ -256,6 +287,7 @@ class PaymentSyncWorkflow {
               docId: matchedDocId,
               data: {
                 'orderId': match.orderId,
+                'orderCollection': targetCollection,
                 'orderObjectName': matchedOrder.objectName,
                 'orderDate': matchedOrder.date,
                 'orderPrice': matchedOrder.price,
@@ -423,7 +455,15 @@ class PaymentSyncWorkflow {
     await GASNotifyService.notifyErrorToGas(errorText);
   }
 
-  Future<List<OrderCapsule>> _fetchUnpaidOrders(String collectionId) async {
+  Future<
+      ({
+        List<OrderCapsule> orders,
+        Map<String, String> collectionByOrderId,
+        Map<String, Map<String, dynamic>> rawByOrderId,
+      })> _fetchUnpaidOrders({
+    required String ordersCollectionId,
+    required String invoicesCollectionId,
+  }) async {
     final filter = Filter(
       fieldFilter: FieldFilter(
         field: FieldReference(fieldPath: 'state'),
@@ -431,14 +471,66 @@ class PaymentSyncWorkflow {
         value: Value(stringValue: State.unpaid.name),
       ),
     );
-    final docs = await _firestore.queryDocuments(
-      collectionId: collectionId,
+
+    final byId = <String, OrderCapsule>{};
+    final collectionByOrderId = <String, String>{};
+    final rawByOrderId = <String, Map<String, dynamic>>{};
+    final truckIdsWithUnpaidRentacarInvoice = <String>{};
+
+    // 1. invoices コレクションを優先取得
+    try {
+      final invoiceDocs = await _firestore.queryDocuments(
+        collectionId: invoicesCollectionId,
+        filter: filter,
+      );
+      for (final doc in invoiceDocs) {
+        final order = OrderCapsule.fromJson(doc);
+        if (order.id.isEmpty) continue;
+        order.capsuleType = 'invoice';
+        byId[order.id] = order;
+        collectionByOrderId[order.id] = invoicesCollectionId;
+        rawByOrderId[order.id] = doc;
+
+        final cat = doc['invoiceCategory']?.toString().trim() ?? '';
+        final company = doc['myCompany']?.toString() ?? '';
+        final isRentacar = cat == 'rentacar' ||
+            company.contains('ニッポンレンタカー') ||
+            company.contains('レンタカー');
+        if (isRentacar && order.parentOrderId.trim().isNotEmpty) {
+          truckIdsWithUnpaidRentacarInvoice.add(order.parentOrderId.trim());
+        }
+      }
+    } catch (e) {
+      print('Failed to query unpaid invoices from $invoicesCollectionId: $e');
+    }
+
+    // 2. orders コレクションを取得（対応する未払いレンタカー請求書が invoices に存在するトラックは重複除外）
+    final orderDocs = await _firestore.queryDocuments(
+      collectionId: ordersCollectionId,
       filter: filter,
     );
-    return docs
-        .map((doc) => OrderCapsule.fromJson(doc))
-        .where((order) => order.id.isNotEmpty)
-        .toList();
+    for (final doc in orderDocs) {
+      final order = OrderCapsule.fromJson(doc);
+      if (order.id.isEmpty) continue;
+      if (byId.containsKey(order.id)) continue;
+      if (order.isTruckReservation &&
+          truckIdsWithUnpaidRentacarInvoice.contains(order.id)) {
+        continue;
+      }
+      final rentacarInvoiceId = doc['rentacarInvoiceId']?.toString().trim() ?? '';
+      if (rentacarInvoiceId.isNotEmpty && byId.containsKey(rentacarInvoiceId)) {
+        continue;
+      }
+      byId[order.id] = order;
+      collectionByOrderId[order.id] = ordersCollectionId;
+      rawByOrderId[order.id] = doc;
+    }
+
+    return (
+      orders: byId.values.toList(),
+      collectionByOrderId: collectionByOrderId,
+      rawByOrderId: rawByOrderId,
+    );
   }
 
   /// メール本文から入金一覧を AI で抽出する

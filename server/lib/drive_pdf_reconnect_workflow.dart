@@ -45,6 +45,34 @@ class ReconnectItemResult {
   });
 }
 
+enum MigrationAction {
+  movedInvoiceFromOrders,
+  extractedTruckReceiptToInvoices,
+  mergedTruckReceiptIntoExistingInvoice,
+}
+
+class MigratedInvoiceResult {
+  final String invoiceId;
+  final String? sourceOrderId;
+  final MigrationAction action;
+  final bool dryRun;
+  final String invoiceCategory;
+  final String? pdfUrl;
+  final String? imageUrl;
+  final String? price;
+
+  const MigratedInvoiceResult({
+    required this.invoiceId,
+    this.sourceOrderId,
+    required this.action,
+    required this.dryRun,
+    required this.invoiceCategory,
+    this.pdfUrl,
+    this.imageUrl,
+    this.price,
+  });
+}
+
 class ConsolidatedTruckResult {
   final String childOrderId;
   final String parentTruckOrderId;
@@ -60,6 +88,93 @@ class ConsolidatedTruckResult {
     this.pdfUrl,
     this.imageUrl,
     this.price,
+  });
+}
+
+enum PriceMismatchDecision {
+  useOcr,
+  keepExisting,
+  manual,
+  skip,
+  useOcrForAll,
+  keepExistingForAll,
+}
+
+class PriceMismatchResolution {
+  final PriceMismatchDecision decision;
+  final int? manualAmount;
+
+  const PriceMismatchResolution(this.decision, {this.manualAmount});
+}
+
+class PriceMismatchContext {
+  final String invoiceId;
+  final String collectionId;
+  final String objectName;
+  final String date;
+  final String pdfName;
+  final String pdfUrl;
+  final int recordedAmount;
+  final String recordedPriceRaw;
+  final int ocrAmount;
+  final String ocrMethod;
+  final List<String> matchedAmountLines;
+
+  const PriceMismatchContext({
+    required this.invoiceId,
+    required this.collectionId,
+    required this.objectName,
+    required this.date,
+    required this.pdfName,
+    required this.pdfUrl,
+    required this.recordedAmount,
+    required this.recordedPriceRaw,
+    required this.ocrAmount,
+    required this.ocrMethod,
+    this.matchedAmountLines = const [],
+  });
+}
+
+typedef PriceMismatchResolver = Future<PriceMismatchResolution> Function(
+  PriceMismatchContext context,
+);
+
+enum PriceCheckAction {
+  matched,
+  updatedToOcr,
+  updatedToManual,
+  keptExisting,
+  skipped,
+  dryRunWouldUpdateToOcr,
+  dryRunWouldUpdateToManual,
+  mismatchUnresolved,
+  ocrUnavailable,
+  failed,
+}
+
+class PriceCheckItemResult {
+  final String invoiceId;
+  final String pdfFileId;
+  final String pdfName;
+  final String? pdfUrl;
+  final int recordedAmount;
+  final int ocrAmount;
+  final int? appliedAmount;
+  final String ocrMethod;
+  final PriceCheckAction action;
+  final String? error;
+
+  const PriceCheckItemResult({
+    required this.invoiceId,
+    required this.pdfFileId,
+    required this.pdfName,
+    this.pdfUrl,
+    required this.recordedAmount,
+    required this.ocrAmount,
+    this.appliedAmount,
+    required this.ocrMethod,
+    required this.action,
+    this.error,
   });
 }
 
@@ -81,20 +196,26 @@ class ReconnectSummary {
   final int totalDrivePdfs;
   final int alreadyLinkedCount;
   final int orphanedCount;
+  final int migratedToInvoicesCount;
   final int consolidatedTruckCount;
   final int discardedDuplicatesCount;
   final List<ReconnectItemResult> results;
+  final List<MigratedInvoiceResult> migratedResults;
   final List<ConsolidatedTruckResult> consolidatedResults;
+  final List<PriceCheckItemResult> priceCheckResults;
   final List<CapsuleIssue> capsuleIssues;
 
   const ReconnectSummary({
     required this.totalDrivePdfs,
     required this.alreadyLinkedCount,
     required this.orphanedCount,
+    this.migratedToInvoicesCount = 0,
     this.consolidatedTruckCount = 0,
     this.discardedDuplicatesCount = 0,
     required this.results,
+    this.migratedResults = const [],
     this.consolidatedResults = const [],
+    this.priceCheckResults = const [],
     this.capsuleIssues = const [],
   });
 
@@ -106,6 +227,16 @@ class ReconnectSummary {
 
   int get failedCount =>
       results.where((r) => r.action == ReconnectAction.failed).length;
+
+  int get priceMismatchCount => priceCheckResults
+      .where((p) => p.ocrAmount > 0 && p.ocrAmount != p.recordedAmount)
+      .length;
+
+  int get priceUpdatedCount => priceCheckResults
+      .where((p) =>
+          p.action == PriceCheckAction.updatedToOcr ||
+          p.action == PriceCheckAction.updatedToManual)
+      .length;
 }
 
 enum RelinkAction {
@@ -153,6 +284,7 @@ abstract class DrivePdfReconnectGateway {
   Future<File> downloadPdf({required String fileId, required File destination});
   Future<List<Map<String, dynamic>>> listAllDocuments(String collectionId);
   Future<InvoiceCapsule> extractInvoiceCapsule(File pdfFile);
+  Future<MechanicalOcrResult> extractInvoiceMechanical(File pdfFile);
   Future<ShiftCapsule?> retrieveShift(DateTime date);
   Future<InvoiceCapsule> processToJpgWithWatermark(
       File pdfFile, ShiftCapsule shift, InvoiceCapsule invoice);
@@ -161,6 +293,7 @@ abstract class DrivePdfReconnectGateway {
     required String collectionId,
     required String docId,
     required Map<String, dynamic> data,
+    List<String> fieldsToDelete = const [],
   });
   Future<void> deleteDocument({
     required String collectionId,
@@ -234,6 +367,10 @@ class DefaultDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
       _pdf.ExtractInvoiceCapsule(pdfFile);
 
   @override
+  Future<MechanicalOcrResult> extractInvoiceMechanical(File pdfFile) =>
+      _pdf.extractInvoiceMechanical(pdfFile);
+
+  @override
   Future<ShiftCapsule?> retrieveShift(DateTime date) async {
     if (_spreadsheet == null) return null;
     return _spreadsheet!.retriveTruckData(date);
@@ -256,11 +393,13 @@ class DefaultDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
     required String collectionId,
     required String docId,
     required Map<String, dynamic> data,
+    List<String> fieldsToDelete = const [],
   }) =>
       _firestore.saveDocument(
         collectionId: collectionId,
         docId: docId,
         data: data,
+        fieldsToDelete: fieldsToDelete,
       );
 
   @override
@@ -278,6 +417,16 @@ class DefaultDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
 }
 
 class DrivePdfReconnectWorkflow {
+  static const List<String> _legacyEmbeddedReceiptFields = [
+    'pdfUrl',
+    'imageUrl',
+    'receiptUrl',
+    'receiptDate',
+    'receiptAmount',
+    'receiptIssuer',
+    'receiptImageBase64',
+  ];
+
   final DrivePdfReconnectGateway _gateway;
   final Uuid _uuid;
 
@@ -302,27 +451,135 @@ class DrivePdfReconnectWorkflow {
     Uuid? uuid,
   }) : _uuid = uuid ?? const Uuid();
 
-  /// Google Drive 内の PDF のうち、Firebase 内のどのエントリからも参照されていないものを検出し再接続する
+  /// コンソール上で PDF 機械 OCR 価格と記録価格の不一致を確認し、対応方針を尋ねる
+  static Future<PriceMismatchResolution> promptPriceMismatchInConsole(
+    PriceMismatchContext context,
+  ) {
+    return promptPriceMismatchWithIo(
+      context,
+      readLine: stdin.readLineSync,
+      writeLine: stdout.writeln,
+      writePrompt: stdout.write,
+    );
+  }
+
+  /// I/O 注入可能な価格不一致プロンプト（テスト容易性のため）
+  static Future<PriceMismatchResolution> promptPriceMismatchWithIo(
+    PriceMismatchContext context, {
+    required String? Function() readLine,
+    required void Function(String) writeLine,
+    void Function(String)? writePrompt,
+  }) async {
+    final writeInline = writePrompt ?? writeLine;
+    writeLine('');
+    writeLine('============================================================');
+    writeLine('【価格不一致検出】PDF 機械 OCR との差異が見つかりました');
+    writeLine('  Invoice ID   : ${context.invoiceId} (${context.collectionId})');
+    if (context.objectName.isNotEmpty) {
+      writeLine('  件名         : ${context.objectName}');
+    }
+    if (context.date.isNotEmpty) {
+      writeLine('  日付         : ${context.date}');
+    }
+    writeLine('  PDF ファイル : ${context.pdfName}');
+    if (context.pdfUrl.isNotEmpty) {
+      writeLine('  PDF URL      : ${context.pdfUrl}');
+    }
+    writeLine(
+      '  現在の記録値 : ¥${context.recordedAmount}'
+      '${context.recordedPriceRaw.isNotEmpty && context.recordedPriceRaw != context.recordedAmount.toString() ? ' (raw: ${context.recordedPriceRaw})' : ''}',
+    );
+    writeLine(
+      '  機械OCR抽出値: ¥${context.ocrAmount} (方式: ${context.ocrMethod})',
+    );
+    if (context.matchedAmountLines.isNotEmpty) {
+      writeLine('  OCR該当行    :');
+      for (final line in context.matchedAmountLines) {
+        writeLine('    - $line');
+      }
+    }
+    writeLine('------------------------------------------------------------');
+    writeLine('どうしますか？');
+    writeLine('  [1] 機械OCRの価格 (¥${context.ocrAmount}) で上書き更新する');
+    writeLine('  [2] 現在の記録価格 (¥${context.recordedAmount}) を維持する');
+    writeLine('  [3] 手動で正しい金額を入力する');
+    writeLine('  [4] スキップ（後で確認・Enterのみでもスキップ）');
+    writeLine('  [a] 以降すべて機械OCRの価格を採用する');
+    writeLine('  [k] 以降すべて現在の記録価格を維持する');
+
+    while (true) {
+      writeInline('選択 [1/2/3/4/a/k]: ');
+      final raw = readLine();
+      if (raw == null) {
+        return const PriceMismatchResolution(PriceMismatchDecision.skip);
+      }
+      final input = raw.trim().toLowerCase();
+      switch (input) {
+        case '1':
+          return const PriceMismatchResolution(PriceMismatchDecision.useOcr);
+        case '2':
+          return const PriceMismatchResolution(
+              PriceMismatchDecision.keepExisting);
+        case 'a':
+          return const PriceMismatchResolution(
+              PriceMismatchDecision.useOcrForAll);
+        case 'k':
+          return const PriceMismatchResolution(
+              PriceMismatchDecision.keepExistingForAll);
+        case '':
+        case '4':
+          return const PriceMismatchResolution(PriceMismatchDecision.skip);
+        case '3':
+          while (true) {
+            writeInline('正しい金額（円・数字のみ / 空欄でキャンセル）: ');
+            final amountRaw = readLine();
+            if (amountRaw == null || amountRaw.trim().isEmpty) {
+              break;
+            }
+            final parsed =
+                int.tryParse(amountRaw.replaceAll(RegExp(r'[^0-9]'), ''));
+            if (parsed != null && parsed > 0) {
+              return PriceMismatchResolution(
+                PriceMismatchDecision.manual,
+                manualAmount: parsed,
+              );
+            }
+            writeLine('正の整数を入力してください。');
+          }
+          break;
+        default:
+          writeLine('無効な選択です。1, 2, 3, 4, a, k のいずれかを入力してください。');
+      }
+    }
+  }
+
+  /// Google Drive 内の PDF を検出して `invoices` コレクションへ再接続・移行し、価格を機械 OCR 検証する
   Future<ReconnectSummary> run({
     String? folderId,
     String? collectionId,
+    String? invoicesCollectionId,
     List<String>? extraCollectionsToScan,
     String? baseUrl,
     String? tmpDirPath,
     bool dryRun = false,
     bool generateWatermarkImage = true,
     bool markAsLineSent = true,
+    bool verifyPdfPrices = true,
+    PriceMismatchResolver? onPriceMismatch,
   }) async {
     print('Drive PDF reconnect workflow started (dryRun: $dryRun).');
 
     final resolvedCollectionId = collectionId ??
         await _readAssetOrDefault('FIRESTORE_COLLECTION', 'orders');
+    final resolvedInvoicesCollectionId = invoicesCollectionId ??
+        await _readAssetOrDefault('FIRESTORE_INVOICES_COLLECTION', 'invoices');
     final resolvedBaseUrl =
         baseUrl ?? await _readAssetOrDefault('BASE_URL', '');
-    final resolvedTmpDir =
-        tmpDirPath ?? await _readAssetOrDefault('TMP_DIR', Directory.systemTemp.path);
+    final resolvedTmpDir = tmpDirPath ??
+        await _readAssetOrDefault('TMP_DIR', Directory.systemTemp.path);
 
-    final tmpDir = Directory(path.join(resolvedTmpDir, 'drive_reconnect_${_uuid.v4()}'));
+    final tmpDir =
+        Directory(path.join(resolvedTmpDir, 'drive_reconnect_${_uuid.v4()}'));
     if (!await tmpDir.exists()) {
       await tmpDir.create(recursive: true);
     }
@@ -338,13 +595,14 @@ class DrivePdfReconnectWorkflow {
       // 2. Firebase 内の全対象コレクションを走査し、既に参照されている Drive ファイル ID を収集
       final collectionsToScan = <String>{
         resolvedCollectionId,
-        'invoices',
+        resolvedInvoicesCollectionId,
         'payment/matched/records',
         'payment/unmatched/records',
         ...?extraCollectionsToScan,
       }.where((c) => c.trim().isNotEmpty).toList();
 
       final ordersDocs = <Map<String, dynamic>>[];
+      final invoicesDocs = <Map<String, dynamic>>[];
       final referencedDriveIds = <String>{};
 
       for (final col in collectionsToScan) {
@@ -352,6 +610,9 @@ class DrivePdfReconnectWorkflow {
           final docs = await _gateway.listAllDocuments(col);
           if (col == resolvedCollectionId) {
             ordersDocs.addAll(docs);
+          }
+          if (col == resolvedInvoicesCollectionId) {
+            invoicesDocs.addAll(docs);
           }
           for (final doc in docs) {
             referencedDriveIds.addAll(extractDriveFileIdsFromValue(doc));
@@ -361,22 +622,27 @@ class DrivePdfReconnectWorkflow {
         }
       }
 
-      // 2.5 ニッポンレンタカーの領収書が truck 注文の子 (capsuleType=invoice, parentOrderId) として作成されている場合は親 truck へ統合
-      final consolidatedResults = await _consolidateLinkedRentacarInvoices(
+      // 2.5 orders 内に残っている領収書・請求書（capsuleType=invoice や埋め込み領収書フィールド）を invoices コレクションへ移行
+      final migratedResults = await _migrateOrdersReceiptsToInvoices(
         ordersDocs: ordersDocs,
+        invoicesDocs: invoicesDocs,
         drivePdfs: drivePdfs,
-        collectionId: resolvedCollectionId,
+        ordersCollectionId: resolvedCollectionId,
+        invoicesCollectionId: resolvedInvoicesCollectionId,
+        baseUrl: resolvedBaseUrl,
         dryRun: dryRun,
       );
-      final consolidatedTruckCount = consolidatedResults.length;
+      final migratedToInvoicesCount = migratedResults.length;
 
       // 2.6 同一日時・同一内容の重複 PDF / 画像は最新のものだけ残し他を破棄
       final results = <ReconnectItemResult>[];
       final pdfDedup = await _deduplicateDriveFiles(
         files: drivePdfs,
         ordersDocs: ordersDocs,
+        invoicesDocs: invoicesDocs,
         referencedDriveIds: referencedDriveIds,
-        collectionId: resolvedCollectionId,
+        ordersCollectionId: resolvedCollectionId,
+        invoicesCollectionId: resolvedInvoicesCollectionId,
         urlField: 'pdfUrl',
         dryRun: dryRun,
       );
@@ -395,8 +661,10 @@ class DrivePdfReconnectWorkflow {
       final imageDedup = await _deduplicateDriveFiles(
         files: driveImages,
         ordersDocs: ordersDocs,
+        invoicesDocs: invoicesDocs,
         referencedDriveIds: referencedDriveIds,
-        collectionId: resolvedCollectionId,
+        ordersCollectionId: resolvedCollectionId,
+        invoicesCollectionId: resolvedInvoicesCollectionId,
         urlField: 'imageUrl',
         dryRun: dryRun,
       );
@@ -409,7 +677,7 @@ class DrivePdfReconnectWorkflow {
 
       final alreadyLinkedCount = activeDrivePdfs.length - orphanedPdfs.length;
       print(
-        'Drive PDFs: total=${drivePdfs.length}, active=${activeDrivePdfs.length}, linked=$alreadyLinkedCount, orphaned=${orphanedPdfs.length}, discardedDuplicates=${pdfDedup.discarded.length}, consolidatedTruck=$consolidatedTruckCount',
+        'Drive PDFs: total=${drivePdfs.length}, active=${activeDrivePdfs.length}, linked=$alreadyLinkedCount, orphaned=${orphanedPdfs.length}, discardedDuplicates=${pdfDedup.discarded.length}, migratedToInvoices=$migratedToInvoicesCount',
       );
 
       // 3.5 孤立 PDF がある場合は Gmail からニッポンレンタカー予約開始日 -> 予約番号辞書を一括構築
@@ -430,16 +698,20 @@ class DrivePdfReconnectWorkflow {
         }
       }
 
-      // 4. 孤立 PDF ごとに解析して Firebase へ再接続
+      // 4. 孤立 PDF ごとに解析して invoices コレクションへ再接続
+      final downloadedPdfsByFileId = <String, File>{};
       for (final pdfFileMeta in orphanedPdfs) {
         final result = await _reconnectSinglePdf(
           pdfFileMeta: pdfFileMeta,
           driveImages: activeDriveImages,
           ordersDocs: ordersDocs,
+          invoicesDocs: invoicesDocs,
           rentacarReservationsByDate: rentacarReservationsByDate,
-          collectionId: resolvedCollectionId,
+          ordersCollectionId: resolvedCollectionId,
+          invoicesCollectionId: resolvedInvoicesCollectionId,
           baseUrl: resolvedBaseUrl,
           tmpDir: tmpDir,
+          downloadedPdfsByFileId: downloadedPdfsByFileId,
           dryRun: dryRun,
           generateWatermarkImage: generateWatermarkImage,
           markAsLineSent: markAsLineSent,
@@ -447,8 +719,26 @@ class DrivePdfReconnectWorkflow {
         results.add(result);
       }
 
-      // 5. 全 OrderCapsule の整合性・構造チェック
-      final capsuleIssues = validateOrderCapsules(ordersDocs);
+      // 4.5 すべての PDF 付き invoice の価格を機械的 OCR で再検証し、差異があれば確認する
+      final priceCheckResults = verifyPdfPrices
+          ? await _verifyInvoicePdfPrices(
+              invoicesDocs: invoicesDocs,
+              ordersDocs: ordersDocs,
+              drivePdfs: activeDrivePdfs,
+              ordersCollectionId: resolvedCollectionId,
+              invoicesCollectionId: resolvedInvoicesCollectionId,
+              tmpDir: tmpDir,
+              downloadedPdfsByFileId: downloadedPdfsByFileId,
+              dryRun: dryRun,
+              onPriceMismatch: onPriceMismatch,
+            )
+          : const <PriceCheckItemResult>[];
+
+      // 5. 全 OrderCapsule / Invoice の整合性・構造チェック
+      final capsuleIssues = validateOrderCapsules(
+        ordersDocs,
+        invoicesDocs: invoicesDocs,
+      );
       if (capsuleIssues.isNotEmpty) {
         print('Capsule integrity check found ${capsuleIssues.length} issue(s).');
       }
@@ -457,15 +747,16 @@ class DrivePdfReconnectWorkflow {
         totalDrivePdfs: drivePdfs.length,
         alreadyLinkedCount: alreadyLinkedCount,
         orphanedCount: orphanedPdfs.length,
-        consolidatedTruckCount: consolidatedTruckCount,
+        migratedToInvoicesCount: migratedToInvoicesCount,
         discardedDuplicatesCount: pdfDedup.discarded.length,
         results: results,
-        consolidatedResults: consolidatedResults,
+        migratedResults: migratedResults,
+        priceCheckResults: priceCheckResults,
         capsuleIssues: capsuleIssues,
       );
 
       print(
-        'Drive PDF reconnect workflow finished: reconnected=${summary.reconnectedCount}, failed=${summary.failedCount}.',
+        'Drive PDF reconnect workflow finished: reconnected=${summary.reconnectedCount}, migrated=$migratedToInvoicesCount, priceMismatches=${summary.priceMismatchCount}, priceUpdated=${summary.priceUpdatedCount}, failed=${summary.failedCount}.',
       );
       return summary;
     } catch (e, stackTrace) {
@@ -482,26 +773,87 @@ class DrivePdfReconnectWorkflow {
     }
   }
 
-  /// 既存の注文に対して、対応する JPG (`Invoice_yyyy/mm/dd.jpg`) などを再紐付けする独立フロー
+  /// PDF 価格の機械 OCR 検証のみを単独実行するフロー
+  Future<List<PriceCheckItemResult>> runVerifyPdfPricesFlow({
+    String? folderId,
+    String? collectionId,
+    String? invoicesCollectionId,
+    String? tmpDirPath,
+    bool dryRun = false,
+    PriceMismatchResolver? onPriceMismatch,
+  }) async {
+    print('Drive PDF mechanical price verification started (dryRun: $dryRun).');
+
+    final resolvedCollectionId = collectionId ??
+        await _readAssetOrDefault('FIRESTORE_COLLECTION', 'orders');
+    final resolvedInvoicesCollectionId = invoicesCollectionId ??
+        await _readAssetOrDefault('FIRESTORE_INVOICES_COLLECTION', 'invoices');
+    final resolvedTmpDir = tmpDirPath ??
+        await _readAssetOrDefault('TMP_DIR', Directory.systemTemp.path);
+
+    final tmpDir =
+        Directory(path.join(resolvedTmpDir, 'drive_price_check_${_uuid.v4()}'));
+    if (!await tmpDir.exists()) {
+      await tmpDir.create(recursive: true);
+    }
+
+    try {
+      final drivePdfs = await _gateway.listPdfFiles(folderId: folderId);
+      final ordersDocs = await _gateway.listAllDocuments(resolvedCollectionId);
+      final invoicesDocs =
+          await _gateway.listAllDocuments(resolvedInvoicesCollectionId);
+
+      return await _verifyInvoicePdfPrices(
+        invoicesDocs: invoicesDocs,
+        ordersDocs: ordersDocs,
+        drivePdfs: drivePdfs,
+        ordersCollectionId: resolvedCollectionId,
+        invoicesCollectionId: resolvedInvoicesCollectionId,
+        tmpDir: tmpDir,
+        downloadedPdfsByFileId: {},
+        dryRun: dryRun,
+        onPriceMismatch: onPriceMismatch,
+      );
+    } finally {
+      if (await tmpDir.exists()) {
+        await tmpDir.delete(recursive: true);
+      }
+    }
+  }
+
+  /// 既存の請求書・注文に対して、対応する JPG (`Invoice_yyyy/mm/dd.jpg`) などを再紐付けする独立フロー
   Future<RelinkExistingOrdersSummary> runRelinkExistingOrdersFlow({
     String? folderId,
     String? collectionId,
+    String? invoicesCollectionId,
     bool dryRun = false,
   }) async {
     print('Drive existing-orders relink flow started (dryRun: $dryRun).');
 
     final resolvedCollectionId = collectionId ??
         await _readAssetOrDefault('FIRESTORE_COLLECTION', 'orders');
+    final resolvedInvoicesCollectionId = invoicesCollectionId ??
+        await _readAssetOrDefault('FIRESTORE_INVOICES_COLLECTION', 'invoices');
 
     try {
       final drivePdfs = await _gateway.listPdfFiles(folderId: folderId);
       final driveImages = await _gateway.listImageFiles(folderId: folderId);
+
+      final invoicesDocs = await _gateway.listAllDocuments(resolvedInvoicesCollectionId);
       final ordersDocs = await _gateway.listAllDocuments(resolvedCollectionId);
+
+      final docsWithCollection = <({String col, Map<String, dynamic> doc})>[
+        for (final doc in invoicesDocs)
+          (col: resolvedInvoicesCollectionId, doc: doc),
+        for (final doc in ordersDocs) (col: resolvedCollectionId, doc: doc),
+      ];
 
       final pdfById = {for (final pdf in drivePdfs) pdf.id: pdf};
       final results = <RelinkItemResult>[];
 
-      for (final doc in ordersDocs) {
+      for (final entry in docsWithCollection) {
+        final doc = entry.doc;
+        final targetCollection = entry.col;
         final existingImageUrl = doc['imageUrl']?.toString().trim() ?? '';
         if (existingImageUrl.isNotEmpty) continue;
 
@@ -523,7 +875,7 @@ class DrivePdfReconnectWorkflow {
 
         if (dryRun) {
           print(
-            '[DRY RUN] Would relink image ${matchingImage.name} (${matchingImage.id}) -> order $docId',
+            '[DRY RUN] Would relink image ${matchingImage.name} (${matchingImage.id}) -> $targetCollection/$docId',
           );
           results.add(
             RelinkItemResult(
@@ -539,7 +891,7 @@ class DrivePdfReconnectWorkflow {
           final imageUrl =
               await _gateway.ensurePublicWebViewLink(matchingImage.id);
           await _gateway.saveDocument(
-            collectionId: resolvedCollectionId,
+            collectionId: targetCollection,
             docId: docId,
             data: {
               'imageUrl': imageUrl,
@@ -548,7 +900,7 @@ class DrivePdfReconnectWorkflow {
           );
           doc['imageUrl'] = imageUrl;
           print(
-            'Relinked matching image ${matchingImage.name} (${matchingImage.id}) -> order $docId',
+            'Relinked matching image ${matchingImage.name} (${matchingImage.id}) -> $targetCollection/$docId',
           );
           results.add(
             RelinkItemResult(
@@ -558,7 +910,7 @@ class DrivePdfReconnectWorkflow {
             ),
           );
         } catch (e) {
-          print('Failed to relink imageUrl for order $docId: $e');
+          print('Failed to relink imageUrl for $targetCollection/$docId: $e');
           results.add(
             RelinkItemResult(
               orderId: docId,
@@ -570,7 +922,7 @@ class DrivePdfReconnectWorkflow {
       }
 
       final summary = RelinkExistingOrdersSummary(
-        scannedOrdersCount: ordersDocs.length,
+        scannedOrdersCount: docsWithCollection.length,
         results: results,
       );
       print(
@@ -591,10 +943,13 @@ class DrivePdfReconnectWorkflow {
     required DrivePdfFile pdfFileMeta,
     required List<DrivePdfFile> driveImages,
     required List<Map<String, dynamic>> ordersDocs,
+    required List<Map<String, dynamic>> invoicesDocs,
     required Map<String, List<String>> rentacarReservationsByDate,
-    required String collectionId,
+    required String ordersCollectionId,
+    required String invoicesCollectionId,
     required String baseUrl,
     required Directory tmpDir,
+    required Map<String, File> downloadedPdfsByFileId,
     required bool dryRun,
     required bool generateWatermarkImage,
     required bool markAsLineSent,
@@ -605,12 +960,14 @@ class DrivePdfReconnectWorkflow {
         fileId: pdfFileMeta.id,
         destination: localPdf,
       );
+      downloadedPdfsByFileId[pdfFileMeta.id] = localPdf;
 
       InvoiceCapsule invoice;
       try {
         invoice = await _gateway.extractInvoiceCapsule(localPdf);
       } catch (e) {
-        print('PDF text extraction failed for ${pdfFileMeta.name}, using metadata fallback: $e');
+        print(
+            'PDF text extraction failed for ${pdfFileMeta.name}, using metadata fallback: $e');
         invoice = InvoiceCapsule();
       }
 
@@ -619,9 +976,14 @@ class DrivePdfReconnectWorkflow {
         invoice.invoiceDate = inferDateFromPdfMeta(pdfFileMeta);
       }
       if (invoice.relatedOrderId.trim().isEmpty) {
-        final knownOrderIds = ordersDocs
-            .map((doc) => doc['id']?.toString().trim() ?? '')
-            .where((id) => id.isNotEmpty);
+        final knownOrderIds = <String>[
+          ...ordersDocs
+              .map((doc) => doc['id']?.toString().trim() ?? '')
+              .where((id) => id.isNotEmpty),
+          ...invoicesDocs
+              .map((doc) => doc['id']?.toString().trim() ?? '')
+              .where((id) => id.isNotEmpty),
+        ];
         invoice.relatedOrderId = inferReservationNumberFromPdfMeta(
           pdfFileMeta,
           knownOrderIds: knownOrderIds,
@@ -663,28 +1025,29 @@ class DrivePdfReconnectWorkflow {
               ? matchingImage.webViewLink
               : await _gateway.ensurePublicWebViewLink(matchingImage.id));
 
-      final matchedDoc = findMatchingOrderWithoutPdf(
-        ordersDocs: ordersDocs,
+      // 1. まず invoices コレクション内の未紐付け請求書から接続先を探す
+      final matchedInvoiceDoc = findMatchingOrderWithoutPdf(
+        ordersDocs: invoicesDocs,
         invoice: invoice,
         reservationNumber: invoice.relatedOrderId,
         matchingImageId: matchingImage?.id,
         fileNameDate: fileNameDate,
       );
 
-      if (matchedDoc != null) {
-        final orderId = matchedDoc['id']?.toString() ?? '';
-        if (orderId.isEmpty) {
-          throw StateError('Matched order document has empty id.');
+      if (matchedInvoiceDoc != null) {
+        final invoiceId = matchedInvoiceDoc['id']?.toString() ?? '';
+        if (invoiceId.isEmpty) {
+          throw StateError('Matched invoice document has empty id.');
         }
 
         if (dryRun) {
-          print('[DRY RUN] Would reconnect PDF ${pdfFileMeta.name} (${pdfFileMeta.id}) -> existing order $orderId');
-          // dry-run でも同一実行内で同じ注文へ二重マッチしないようローカルキャッシュのみ更新
-          matchedDoc['pdfUrl'] = pdfUrl;
+          print(
+              '[DRY RUN] Would reconnect PDF ${pdfFileMeta.name} (${pdfFileMeta.id}) -> existing invoice $invoiceId');
+          matchedInvoiceDoc['pdfUrl'] = pdfUrl;
           return ReconnectItemResult(
             pdfFile: pdfFileMeta,
             action: ReconnectAction.dryRunMatchedExisting,
-            orderId: orderId,
+            orderId: invoiceId,
             pdfUrl: pdfUrl,
             imageUrl: matchedImageUrl,
             invoiceDate: invoice.invoiceDate,
@@ -694,7 +1057,8 @@ class DrivePdfReconnectWorkflow {
         }
 
         final shift = await _resolveShiftForDate(invoice.invoiceDate);
-        final existingImageUrl = matchedDoc['imageUrl']?.toString().trim() ?? '';
+        final existingImageUrl =
+            matchedInvoiceDoc['imageUrl']?.toString().trim() ?? '';
         final imageUrl = await _resolveOrGenerateImageUrl(
           localPdf: localPdf,
           pdfFileMeta: pdfFileMeta,
@@ -705,7 +1069,7 @@ class DrivePdfReconnectWorkflow {
           generateWatermarkImage: generateWatermarkImage,
         );
 
-        final normalizedDoc = Map<String, dynamic>.from(matchedDoc);
+        final normalizedDoc = Map<String, dynamic>.from(matchedInvoiceDoc);
         if (normalizedDoc['lastUpdated'] is DateTime) {
           normalizedDoc['lastUpdated'] =
               (normalizedDoc['lastUpdated'] as DateTime).toIso8601String();
@@ -717,13 +1081,14 @@ class DrivePdfReconnectWorkflow {
         final prevDate = order.date;
         final prevState = order.state;
         final prevIsLineSent = order.isLineSent;
+        final prevParentId = order.parentOrderId;
 
         order.AggregatedData(
           shift: shift,
           invoice: invoice,
           status: prevState == State.paid ? State.paid : State.unpaid,
         );
-        // LINE 再通知を抑止（markAsLineSent=true の場合は送信済み扱いを維持）
+        order.capsuleType = 'invoice';
         order.isLineSent = markAsLineSent ? true : prevIsLineSent;
         if (shift.id == '404') {
           if (prevObjectName.trim().isNotEmpty &&
@@ -744,41 +1109,86 @@ class DrivePdfReconnectWorkflow {
           order.date = prevDate;
         }
         if (order.url.trim().isEmpty && baseUrl.isNotEmpty) {
-          order.url = '$baseUrl/order/$orderId';
-        }
-        if (order.isInvoice && order.parentOrderId.trim().isEmpty) {
-          final parentTruckId = _findParentTruckOrderId(
-            ordersDocs: ordersDocs,
-            reservationNumber: invoice.relatedOrderId,
-            date: invoice.invoiceDate,
-          );
-          if (parentTruckId != null && parentTruckId != orderId) {
-            order.parentOrderId = parentTruckId;
-          }
+          order.url = '$baseUrl/order/$invoiceId';
         }
 
+        var parentTruckId = prevParentId.trim();
+        if (parentTruckId.isEmpty) {
+          parentTruckId = _findParentTruckOrderId(
+                ordersDocs: ordersDocs,
+                reservationNumber: invoice.relatedOrderId,
+                date: invoice.invoiceDate,
+                fileNameDate: fileNameDate,
+              ) ??
+              '';
+        }
+        order.parentOrderId = parentTruckId;
+
+        final isRentacar = _isRentacarCandidate(
+          doc: matchedInvoiceDoc,
+          pdfFileMeta: pdfFileMeta,
+          invoice: invoice,
+          parentTruckId: parentTruckId,
+        );
+        final category = (matchedInvoiceDoc['invoiceCategory']
+                    ?.toString()
+                    .trim()
+                    .isNotEmpty ==
+                true)
+            ? matchedInvoiceDoc['invoiceCategory'].toString().trim()
+            : (isRentacar ? 'rentacar' : 'related');
+
+        final resolvedTotal = invoice.totalAmount > 0
+            ? invoice.totalAmount
+            : (_parsePositiveInt(order.price) ?? 0);
+        final nowIso = DateTime.now().toUtc().toIso8601String();
         final updateData = <String, dynamic>{
           ...order.toJson(),
+          'capsuleType': 'invoice',
+          'invoiceCategory': category,
+          'parentOrderId': parentTruckId,
+          'relatedOrderId': parentTruckId,
+          if (invoice.relatedOrderId.trim().isNotEmpty)
+            'reservationNumber': invoice.relatedOrderId.trim(),
+          if (invoice.myCompany.trim().isNotEmpty)
+            'myCompany': invoice.myCompany.trim(),
+          if (invoice.clientName.trim().isNotEmpty)
+            'clientName': invoice.clientName.trim(),
+          if (invoice.invoiceNumber.trim().isNotEmpty)
+            'invoiceNumber': invoice.invoiceNumber.trim(),
+          if (invoice.invoiceDate.trim().isNotEmpty)
+            'invoiceDate': invoice.invoiceDate.trim(),
+          if (resolvedTotal > 0) 'totalAmount': resolvedTotal,
           'pdfUrl': pdfUrl,
           'state': order.state.name,
-          'lastUpdated': DateTime.now().toUtc().toIso8601String(),
+          'lastUpdated': nowIso,
           if (imageUrl != null && imageUrl.isNotEmpty) 'imageUrl': imageUrl,
         };
 
         await _gateway.saveDocument(
-          collectionId: collectionId,
-          docId: orderId,
+          collectionId: invoicesCollectionId,
+          docId: invoiceId,
           data: updateData,
         );
+        matchedInvoiceDoc.addAll(updateData);
 
-        // 同一実行内で二重マッチしないようローカルキャッシュも更新
-        matchedDoc.addAll(updateData);
+        if (parentTruckId.isNotEmpty) {
+          await _linkInvoiceToParentTruck(
+            ordersDocs: ordersDocs,
+            ordersCollectionId: ordersCollectionId,
+            parentTruckId: parentTruckId,
+            invoiceId: invoiceId,
+            isRentacar: category == 'rentacar',
+            nowIso: nowIso,
+          );
+        }
 
-        print('Reconnected PDF ${pdfFileMeta.name} (${pdfFileMeta.id}) -> existing order $orderId');
+        print(
+            'Reconnected PDF ${pdfFileMeta.name} (${pdfFileMeta.id}) -> existing invoice $invoiceId');
         return ReconnectItemResult(
           pdfFile: pdfFileMeta,
           action: ReconnectAction.reconnectedToExisting,
-          orderId: orderId,
+          orderId: invoiceId,
           pdfUrl: pdfUrl,
           imageUrl: imageUrl,
           invoiceDate: invoice.invoiceDate,
@@ -787,14 +1197,28 @@ class DrivePdfReconnectWorkflow {
         );
       }
 
-      // 既存の未紐付けエントリが見つからない場合は新規 OrderCapsule を作成
-      final newOrderId = _uuid.v4();
+      // 2. invoices に一致がなければ親トラックを orders から特定し、新規 invoice を invoices コレクションに作成する
+      final parentTruckId = _findParentTruckOrderId(
+        ordersDocs: ordersDocs,
+        reservationNumber: invoice.relatedOrderId,
+        date: invoice.invoiceDate,
+        fileNameDate: fileNameDate,
+      );
+      final parentTruckDoc = parentTruckId == null
+          ? null
+          : ordersDocs
+              .where((d) => d['id']?.toString().trim() == parentTruckId)
+              .firstOrNull;
+
+      final newInvoiceId = _uuid.v4();
       if (dryRun) {
-        print('[DRY RUN] Would create new order $newOrderId for PDF ${pdfFileMeta.name} (${pdfFileMeta.id})');
+        print(
+            '[DRY RUN] Would create new invoice $newInvoiceId in $invoicesCollectionId for PDF ${pdfFileMeta.name} (${pdfFileMeta.id})'
+            '${parentTruckId != null ? ' linked to truck $parentTruckId' : ''}');
         return ReconnectItemResult(
           pdfFile: pdfFileMeta,
           action: ReconnectAction.dryRunWouldCreateNew,
-          orderId: newOrderId,
+          orderId: newInvoiceId,
           pdfUrl: pdfUrl,
           imageUrl: matchedImageUrl,
           invoiceDate: invoice.invoiceDate,
@@ -815,9 +1239,10 @@ class DrivePdfReconnectWorkflow {
       );
 
       final order = OrderCapsule(
-        id: newOrderId,
+        id: newInvoiceId,
         capsuleType: 'invoice',
         isLineSent: markAsLineSent,
+        parentOrderId: parentTruckId ?? '',
       );
       order.AggregatedData(
         shift: shift,
@@ -827,29 +1252,63 @@ class DrivePdfReconnectWorkflow {
       // AggregatedData が isLineSent=false にリセットするため再設定
       order.isLineSent = markAsLineSent;
       order.capsuleType = 'invoice';
+      order.parentOrderId = parentTruckId ?? '';
       if (baseUrl.isNotEmpty) {
-        order.url = '$baseUrl/order/$newOrderId';
+        order.url = '$baseUrl/order/$newInvoiceId';
       }
-      if (order.objectName.trim().isEmpty || order.objectName == '対応した行事がわかりません') {
+
+      if ((order.objectName.trim().isEmpty ||
+              order.objectName == '対応した行事がわかりません') &&
+          parentTruckDoc != null) {
+        final parentObj = parentTruckDoc['objectName']?.toString().trim() ?? '';
+        if (parentObj.isNotEmpty && parentObj != '対応した行事がわかりません') {
+          order.objectName = parentObj;
+        }
+      }
+      if ((order.reserver.trim().isEmpty || order.reserver == '予約者が不明です') &&
+          parentTruckDoc != null) {
+        final parentReserver =
+            parentTruckDoc['reserver']?.toString().trim() ?? '';
+        if (parentReserver.isNotEmpty && parentReserver != '予約者が不明です') {
+          order.reserver = parentReserver;
+        }
+      }
+      if (order.objectName.trim().isEmpty ||
+          order.objectName == '対応した行事がわかりません') {
         order.objectName = invoice.clientName.isNotEmpty
             ? '${invoice.clientName} 請求書'
             : (pdfFileMeta.name.isNotEmpty ? pdfFileMeta.name : '請求書');
       }
 
-      // 予約番号が一致する truck 予約、または同日の truck 予約が1件だけ存在する場合は親予約として自動紐付け
-      final parentTruckId = _findParentTruckOrderId(
-        ordersDocs: ordersDocs,
-        reservationNumber: invoice.relatedOrderId,
-        date: invoice.invoiceDate,
+      final isRentacar = _isRentacarCandidate(
+        pdfFileMeta: pdfFileMeta,
+        invoice: invoice,
+        parentTruckId: parentTruckId ?? '',
       );
-      if (parentTruckId != null) {
-        order.parentOrderId = parentTruckId;
-      }
+      final category = isRentacar ? 'rentacar' : 'related';
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      final reservationNumber = invoice.relatedOrderId.trim().isNotEmpty
+          ? invoice.relatedOrderId.trim()
+          : (parentTruckId ?? '');
 
       final saveData = <String, dynamic>{
         ...order.toJson(),
-        'lastUpdated': DateTime.now().toUtc().toIso8601String(),
-        'createdAt': (pdfFileMeta.createdTime ?? DateTime.now()).toUtc().toIso8601String(),
+        'capsuleType': 'invoice',
+        'invoiceCategory': category,
+        'parentOrderId': parentTruckId ?? '',
+        'relatedOrderId': parentTruckId ?? '',
+        if (reservationNumber.isNotEmpty)
+          'reservationNumber': reservationNumber,
+        'clientName': invoice.clientName,
+        'myCompany': invoice.myCompany.isNotEmpty
+            ? invoice.myCompany
+            : (isRentacar ? 'ニッポンレンタカー' : ''),
+        'invoiceDate': invoice.invoiceDate,
+        'totalAmount': invoice.totalAmount,
+        'invoiceNumber': invoice.invoiceNumber,
+        'lastUpdated': nowIso,
+        'createdAt':
+            (pdfFileMeta.createdTime ?? DateTime.now()).toUtc().toIso8601String(),
         'pdfUrl': pdfUrl,
         'state': State.unpaid.name,
         if (imageUrl != null && imageUrl.isNotEmpty) 'imageUrl': imageUrl,
@@ -857,18 +1316,29 @@ class DrivePdfReconnectWorkflow {
       };
 
       await _gateway.saveDocument(
-        collectionId: collectionId,
-        docId: newOrderId,
+        collectionId: invoicesCollectionId,
+        docId: newInvoiceId,
         data: saveData,
       );
+      invoicesDocs.add(saveData);
 
-      ordersDocs.add(saveData);
+      if (parentTruckId != null && parentTruckId.isNotEmpty) {
+        await _linkInvoiceToParentTruck(
+          ordersDocs: ordersDocs,
+          ordersCollectionId: ordersCollectionId,
+          parentTruckId: parentTruckId,
+          invoiceId: newInvoiceId,
+          isRentacar: category == 'rentacar',
+          nowIso: nowIso,
+        );
+      }
 
-      print('Created new order $newOrderId and connected PDF ${pdfFileMeta.name} (${pdfFileMeta.id})');
+      print(
+          'Created new invoice $newInvoiceId in $invoicesCollectionId and connected PDF ${pdfFileMeta.name} (${pdfFileMeta.id})');
       return ReconnectItemResult(
         pdfFile: pdfFileMeta,
         action: ReconnectAction.createdNewEntry,
-        orderId: newOrderId,
+        orderId: newInvoiceId,
         pdfUrl: pdfUrl,
         imageUrl: imageUrl,
         invoiceDate: invoice.invoiceDate,
@@ -876,7 +1346,8 @@ class DrivePdfReconnectWorkflow {
         totalAmount: invoice.totalAmount,
       );
     } catch (e, stackTrace) {
-      print('Failed to reconnect PDF ${pdfFileMeta.name} (${pdfFileMeta.id}): $e');
+      print(
+          'Failed to reconnect PDF ${pdfFileMeta.name} (${pdfFileMeta.id}): $e');
       print(stackTrace);
       return ReconnectItemResult(
         pdfFile: pdfFileMeta,
@@ -884,6 +1355,48 @@ class DrivePdfReconnectWorkflow {
         error: e.toString(),
       );
     }
+  }
+
+  Future<void> _linkInvoiceToParentTruck({
+    required List<Map<String, dynamic>> ordersDocs,
+    required String ordersCollectionId,
+    required String parentTruckId,
+    required String invoiceId,
+    required bool isRentacar,
+    required String nowIso,
+  }) async {
+    final parentDoc = ordersDocs
+        .where((d) => d['id']?.toString().trim() == parentTruckId)
+        .firstOrNull;
+    if (parentDoc == null) return;
+
+    final existingRelated = (parentDoc['relatedInvoiceIds'] as List<dynamic>?)
+            ?.map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList() ??
+        <String>[];
+    final needsAdd = !existingRelated.contains(invoiceId);
+    final currentRentacarId =
+        parentDoc['rentacarInvoiceId']?.toString().trim() ?? '';
+    final needsRentacarSet =
+        isRentacar && currentRentacarId != invoiceId;
+
+    if (!needsAdd && !needsRentacarSet) return;
+
+    if (needsAdd) {
+      existingRelated.add(invoiceId);
+    }
+    final update = <String, dynamic>{
+      'relatedInvoiceIds': existingRelated,
+      if (isRentacar) 'rentacarInvoiceId': invoiceId,
+      'lastUpdated': nowIso,
+    };
+    await _gateway.saveDocument(
+      collectionId: ordersCollectionId,
+      docId: parentTruckId,
+      data: update,
+    );
+    parentDoc.addAll(update);
   }
 
   Future<String?> _resolveOrGenerateImageUrl({
@@ -948,7 +1461,8 @@ class DrivePdfReconnectWorkflow {
 
     return ShiftCapsule(
       client: '',
-      date: invoiceDate.isNotEmpty ? invoiceDate : DateTime.now().toIso8601String(),
+      date:
+          invoiceDate.isNotEmpty ? invoiceDate : DateTime.now().toIso8601String(),
       eventName: '対応した行事がわかりません',
       assignment: '担当ドライバーが不明です',
       reserver: '予約者が不明です',
@@ -960,6 +1474,7 @@ class DrivePdfReconnectWorkflow {
     required List<Map<String, dynamic>> ordersDocs,
     required String reservationNumber,
     required String date,
+    String fileNameDate = '',
   }) {
     final targetReservation = reservationNumber.trim();
     if (targetReservation.isNotEmpty) {
@@ -974,21 +1489,39 @@ class DrivePdfReconnectWorkflow {
         }
       }
     }
-    return _findSingleTruckOrderIdForDate(
+    final byInvoiceDate = _findSingleTruckOrderIdForDate(
       ordersDocs: ordersDocs,
       date: date,
     );
+    if (byInvoiceDate != null) return byInvoiceDate;
+
+    if (fileNameDate.trim().isNotEmpty &&
+        normalizeDateString(fileNameDate) != normalizeDateString(date)) {
+      return _findSingleTruckOrderIdForDate(
+        ordersDocs: ordersDocs,
+        date: fileNameDate,
+      );
+    }
+    return null;
   }
 
   static String? _findSingleTruckOrderIdForDate({
     required List<Map<String, dynamic>> ordersDocs,
     required String date,
   }) {
-    if (date.trim().isEmpty) return null;
+    final target = normalizeDateString(date);
+    if (target.isEmpty) return null;
     final matches = ordersDocs.where((doc) {
-      final docDate = doc['date']?.toString().trim() ?? '';
       final type = doc['capsuleType']?.toString().trim() ?? 'truck';
-      return docDate == date.trim() && type != 'invoice';
+      if (type == 'invoice') return false;
+      final docDate = normalizeDateString(doc['date']?.toString() ?? '');
+      final docReturnDate =
+          normalizeDateString(doc['returnDate']?.toString() ?? '');
+      final docDepartureDate =
+          normalizeDateString(doc['departureDate']?.toString() ?? '');
+      return docDate == target ||
+          docReturnDate == target ||
+          docDepartureDate == target;
     }).toList();
 
     if (matches.length == 1) {
@@ -1193,7 +1726,7 @@ class DrivePdfReconnectWorkflow {
         docReservation == target;
   }
 
-  /// pdfUrl が未設定の既存 Order ドキュメントから最も適切な接続先を探す
+  /// pdfUrl が未設定の既存ドキュメントから最も適切な接続先を探す
   static Map<String, dynamic>? findMatchingOrderWithoutPdf({
     required List<Map<String, dynamic>> ordersDocs,
     required InvoiceCapsule invoice,
@@ -1203,7 +1736,8 @@ class DrivePdfReconnectWorkflow {
   }) {
     final targetReservation =
         (reservationNumber ?? invoice.relatedOrderId).trim();
-    final amountStr = invoice.totalAmount > 0 ? invoice.totalAmount.toString() : '';
+    final amountStr =
+        invoice.totalAmount > 0 ? invoice.totalAmount.toString() : '';
 
     // -1. 対応する JPG (Invoice_yyyy/mm/dd.jpg) が既に imageUrl として紐付いている注文を最優先で探索
     final targetImageId = matchingImageId?.trim() ?? '';
@@ -1314,9 +1848,10 @@ class DrivePdfReconnectWorkflow {
       return invoiceCandidates.first;
     }
 
-    // 5. 未紐付けの truck 注文が1件だけある場合（truck 領収書は truck カプセルを直接更新する）
+    // 5. 未紐付けの truck 注文が1件だけある場合
     final truckCandidates = candidates
-        .where((doc) => (doc['capsuleType']?.toString().trim() ?? 'truck') != 'invoice')
+        .where((doc) =>
+            (doc['capsuleType']?.toString().trim() ?? 'truck') != 'invoice')
         .toList();
     if (truckCandidates.length == 1) {
       return truckCandidates.first;
@@ -1325,137 +1860,753 @@ class DrivePdfReconnectWorkflow {
     return null;
   }
 
-  /// ニッポンレンタカーの領収書が truck 注文の子エントリ（capsuleType=invoice, parentOrderId）として
-  /// 作られていた場合、親 truck カプセルへ統合して重複した子エントリを削除する
-  Future<List<ConsolidatedTruckResult>> _consolidateLinkedRentacarInvoices({
+  static int? _parsePositiveInt(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is int) return raw > 0 ? raw : null;
+    if (raw is num) {
+      final v = raw.toInt();
+      return v > 0 ? v : null;
+    }
+    final cleaned = raw.toString().replaceAll(RegExp(r'[^0-9]'), '');
+    if (cleaned.isEmpty) return null;
+    final parsed = int.tryParse(cleaned);
+    return (parsed != null && parsed > 0) ? parsed : null;
+  }
+
+  static bool _hasLegacyEmbeddedReceipt(Map<String, dynamic> truckDoc) {
+    for (final key in _legacyEmbeddedReceiptFields) {
+      final val = truckDoc[key];
+      if (val == null) continue;
+      if (val is num && val > 0) return true;
+      if (val.toString().trim().isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  static bool _isRentacarInvoiceDoc(
+    Map<String, dynamic> doc,
+    Map<String, DrivePdfFile> pdfById,
+  ) {
+    final cat = doc['invoiceCategory']?.toString().trim() ?? '';
+    if (cat == 'rentacar') return true;
+    if (cat == 'related') return false;
+    if (doc['reconnectedFromDrive'] == true) return true;
+
+    final text = [
+      doc['myCompany']?.toString() ?? '',
+      doc['receiptIssuer']?.toString() ?? '',
+      doc['clientName']?.toString() ?? '',
+      doc['objectName']?.toString() ?? '',
+    ].join(' ');
+    if (text.contains('ニッポンレンタカー') || text.contains('レンタカー')) {
+      return true;
+    }
+
+    final pdfId = extractDriveFileId(doc['pdfUrl']?.toString() ?? '');
+    if (pdfId != null) {
+      final pdfMeta = pdfById[pdfId];
+      if (pdfMeta != null &&
+          (pdfMeta.name.toLowerCase().startsWith('invoice_') ||
+              pdfMeta.name.contains('ニッポンレンタカー'))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _isRentacarCandidate({
+    Map<String, dynamic>? doc,
+    required DrivePdfFile pdfFileMeta,
+    required InvoiceCapsule invoice,
+    required String parentTruckId,
+  }) {
+    if (doc != null) {
+      final cat = doc['invoiceCategory']?.toString().trim() ?? '';
+      if (cat == 'rentacar') return true;
+      if (cat == 'related') return false;
+    }
+    final text = [
+      invoice.myCompany,
+      invoice.clientName,
+      pdfFileMeta.name,
+      doc?['myCompany']?.toString() ?? '',
+      doc?['objectName']?.toString() ?? '',
+    ].join(' ');
+    if (text.contains('ニッポンレンタカー') ||
+        text.contains('レンタカー') ||
+        pdfFileMeta.name.toLowerCase().startsWith('invoice_')) {
+      return true;
+    }
+    if (parentTruckId.isNotEmpty && invoice.relatedOrderId.trim().isNotEmpty) {
+      return true;
+    }
+    return false;
+  }
+
+  /// orders 内に存在する capsuleType=invoice や埋め込み領収書フィールドをすべて invoices コレクションへ移行する
+  Future<List<MigratedInvoiceResult>> _migrateOrdersReceiptsToInvoices({
     required List<Map<String, dynamic>> ordersDocs,
+    required List<Map<String, dynamic>> invoicesDocs,
     required List<DrivePdfFile> drivePdfs,
-    required String collectionId,
+    required String ordersCollectionId,
+    required String invoicesCollectionId,
+    required String baseUrl,
     required bool dryRun,
   }) async {
     final pdfById = {for (final pdf in drivePdfs) pdf.id: pdf};
-    final docById = {
+    final orderDocById = {
       for (final doc in ordersDocs)
         if ((doc['id']?.toString().trim() ?? '').isNotEmpty)
           doc['id'].toString().trim(): doc,
     };
+    final invoiceDocById = {
+      for (final doc in invoicesDocs)
+        if ((doc['id']?.toString().trim() ?? '').isNotEmpty)
+          doc['id'].toString().trim(): doc,
+    };
 
-    final childIdsToRemove = <String>{};
-    final consolidatedResults = <ConsolidatedTruckResult>[];
+    final migratedResults = <MigratedInvoiceResult>[];
+    final migratedOrderIdsToRemove = <String>{};
+    final nowIso = DateTime.now().toUtc().toIso8601String();
 
-    for (final child in List<Map<String, dynamic>>.from(ordersDocs)) {
-      final childId = child['id']?.toString().trim() ?? '';
-      if (childId.isEmpty) continue;
-      if ((child['capsuleType']?.toString().trim() ?? '') != 'invoice') continue;
+    // Case A: orders に置かれている capsuleType=invoice を invoices コレクションへ移動
+    for (final doc in List<Map<String, dynamic>>.from(ordersDocs)) {
+      final docId = doc['id']?.toString().trim() ?? '';
+      if (docId.isEmpty) continue;
+      final type = doc['capsuleType']?.toString().trim() ?? 'truck';
+      if (type != 'invoice') continue;
 
-      final parentId = child['parentOrderId']?.toString().trim() ?? '';
-      if (parentId.isEmpty || parentId == childId) continue;
+      final isRentacar = _isRentacarInvoiceDoc(doc, pdfById);
+      final category = isRentacar ? 'rentacar' : 'related';
+      final parentId = (doc['parentOrderId']?.toString().trim() ?? '').isNotEmpty
+          ? doc['parentOrderId'].toString().trim()
+          : (doc['relatedOrderId']?.toString().trim() ?? '');
 
-      final parent = docById[parentId];
-      if (parent == null) continue;
-      if ((parent['capsuleType']?.toString().trim() ?? 'truck') == 'invoice') {
-        continue;
-      }
+      final pdfUrl = doc['pdfUrl']?.toString().trim() ?? '';
+      final imageUrl = (doc['imageUrl']?.toString().trim() ?? '').isNotEmpty
+          ? doc['imageUrl'].toString().trim()
+          : (doc['receiptUrl']?.toString().trim() ?? '');
+      final price = doc['price']?.toString().trim() ?? '';
 
-      if (!_isRentacarInvoiceChild(child, parent, pdfById)) {
-        continue;
-      }
-
-      final childPdfUrl = child['pdfUrl']?.toString().trim() ?? '';
-      final childImageUrl = child['imageUrl']?.toString().trim() ?? '';
-      final childPrice = child['price']?.toString().trim() ?? '';
-      final childDate = child['date']?.toString().trim() ?? '';
-      final childState = child['state']?.toString().trim() ?? '';
-      final parentState = parent['state']?.toString().trim() ?? '';
-
-      final existingRelated = (parent['relatedInvoiceIds'] as List<dynamic>?)
-              ?.map((e) => e.toString())
-              .where((id) => id != childId)
-              .toList() ??
-          <String>[];
-
-      final mergedData = <String, dynamic>{
-        'relatedInvoiceIds': existingRelated,
-        'lastUpdated': DateTime.now().toUtc().toIso8601String(),
-        if (childPdfUrl.isNotEmpty &&
-            (parent['pdfUrl']?.toString().trim() ?? '').isEmpty)
-          'pdfUrl': childPdfUrl,
-        if (childImageUrl.isNotEmpty &&
-            (parent['imageUrl']?.toString().trim() ?? '').isEmpty)
-          'imageUrl': childImageUrl,
-        if (childPrice.isNotEmpty &&
-            childPrice != '不明' &&
-            childPrice != '0' &&
-            ((parent['price']?.toString().trim() ?? '').isEmpty ||
-                parent['price']?.toString().trim() == '不明' ||
-                parent['price']?.toString().trim() == '0'))
-          'price': childPrice,
-        if (childDate.isNotEmpty &&
-            (parent['date']?.toString().trim() ?? '').isEmpty)
-          'date': childDate,
+      final migratedData = <String, dynamic>{
+        ...doc,
+        'id': docId,
+        'capsuleType': 'invoice',
+        'invoiceCategory': category,
+        'parentOrderId': parentId,
+        'relatedOrderId': parentId,
+        'lastUpdated': nowIso,
+        'migratedFromOrders': true,
       };
-
-      if (parentState != State.paid.name &&
-          (childState == State.paid.name || childState == State.unpaid.name)) {
-        mergedData['state'] = childState;
-        mergedData['percentage'] =
-            childState == State.paid.name ? '100%' : '75%';
+      if (migratedData['lastUpdated'] is DateTime) {
+        migratedData['lastUpdated'] =
+            (migratedData['lastUpdated'] as DateTime).toIso8601String();
+      }
+      if ((migratedData['url']?.toString().trim() ?? '').isEmpty &&
+          baseUrl.isNotEmpty) {
+        migratedData['url'] = '$baseUrl/order/$docId';
       }
 
       if (dryRun) {
         print(
-          '[DRY RUN] Would consolidate Rent-A-Car invoice $childId into truck order $parentId and delete child $childId',
-        );
+            '[DRY RUN] Would move invoice $docId from $ordersCollectionId -> $invoicesCollectionId (category=$category)');
       } else {
         await _gateway.saveDocument(
-          collectionId: collectionId,
-          docId: parentId,
-          data: mergedData,
+          collectionId: invoicesCollectionId,
+          docId: docId,
+          data: migratedData,
         );
         await _gateway.deleteDocument(
-          collectionId: collectionId,
-          docId: childId,
+          collectionId: ordersCollectionId,
+          docId: docId,
         );
-        parent.addAll(mergedData);
+        final existingInv = invoiceDocById[docId];
+        if (existingInv != null) {
+          existingInv.addAll(migratedData);
+        } else {
+          invoicesDocs.add(migratedData);
+          invoiceDocById[docId] = migratedData;
+        }
+        if (parentId.isNotEmpty && orderDocById.containsKey(parentId)) {
+          await _linkInvoiceToParentTruck(
+            ordersDocs: ordersDocs,
+            ordersCollectionId: ordersCollectionId,
+            parentTruckId: parentId,
+            invoiceId: docId,
+            isRentacar: isRentacar,
+            nowIso: nowIso,
+          );
+        }
+        migratedOrderIdsToRemove.add(docId);
         print(
-          'Consolidated Rent-A-Car invoice $childId into truck order $parentId and deleted child $childId',
-        );
+            'Moved invoice $docId from $ordersCollectionId -> $invoicesCollectionId (category=$category)');
       }
 
-      childIdsToRemove.add(childId);
-      consolidatedResults.add(
-        ConsolidatedTruckResult(
-          childOrderId: childId,
-          parentTruckOrderId: parentId,
+      migratedResults.add(
+        MigratedInvoiceResult(
+          invoiceId: docId,
+          sourceOrderId: docId,
+          action: MigrationAction.movedInvoiceFromOrders,
           dryRun: dryRun,
-          pdfUrl: childPdfUrl.isNotEmpty ? childPdfUrl : null,
-          imageUrl: childImageUrl.isNotEmpty ? childImageUrl : null,
-          price: childPrice.isNotEmpty ? childPrice : null,
+          invoiceCategory: category,
+          pdfUrl: pdfUrl.isNotEmpty ? pdfUrl : null,
+          imageUrl: imageUrl.isNotEmpty ? imageUrl : null,
+          price: price.isNotEmpty ? price : null,
         ),
       );
     }
 
-    if (!dryRun && childIdsToRemove.isNotEmpty) {
+    if (!dryRun && migratedOrderIdsToRemove.isNotEmpty) {
       ordersDocs.removeWhere(
-        (doc) => childIdsToRemove.contains(doc['id']?.toString().trim()),
+        (d) => migratedOrderIdsToRemove.contains(d['id']?.toString().trim()),
       );
     }
 
-    return consolidatedResults;
+    // Case B: truck 予約 (capsuleType != 'invoice') に埋め込まれている領収書・PDF フィールドを invoices へ抽出
+    for (final truckDoc in List<Map<String, dynamic>>.from(ordersDocs)) {
+      final truckId = truckDoc['id']?.toString().trim() ?? '';
+      if (truckId.isEmpty) continue;
+      final type = truckDoc['capsuleType']?.toString().trim() ?? 'truck';
+      if (type == 'invoice') continue;
+      if (!_hasLegacyEmbeddedReceipt(truckDoc)) continue;
+
+      final embeddedPdfUrl = truckDoc['pdfUrl']?.toString().trim() ?? '';
+      final embeddedImageUrl =
+          (truckDoc['imageUrl']?.toString().trim() ?? '').isNotEmpty
+              ? truckDoc['imageUrl'].toString().trim()
+              : (truckDoc['receiptUrl']?.toString().trim() ?? '');
+      final embeddedReceiptUrl =
+          truckDoc['receiptUrl']?.toString().trim() ?? '';
+      final embeddedReceiptDate =
+          truckDoc['receiptDate']?.toString().trim() ?? '';
+      final embeddedReceiptIssuer =
+          truckDoc['receiptIssuer']?.toString().trim() ?? '';
+      final embeddedReceiptBase64 =
+          truckDoc['receiptImageBase64']?.toString().trim() ?? '';
+
+      final embeddedDriveIds = <String>{
+        ...extractDriveFileIdsFromValue(embeddedPdfUrl),
+        ...extractDriveFileIdsFromValue(embeddedImageUrl),
+        ...extractDriveFileIdsFromValue(embeddedReceiptUrl),
+      };
+
+      final resolvedAmount = _parsePositiveInt(truckDoc['receiptAmount']) ??
+          _parsePositiveInt(truckDoc['totalAmount']) ??
+          _parsePositiveInt(truckDoc['price']) ??
+          0;
+      final resolvedDate = embeddedReceiptDate.isNotEmpty
+          ? embeddedReceiptDate
+          : (truckDoc['date']?.toString().trim() ?? '');
+      final resolvedCompany = embeddedReceiptIssuer.isNotEmpty
+          ? embeddedReceiptIssuer
+          : 'ニッポンレンタカー';
+      final truckState = truckDoc['state']?.toString().trim() ?? '';
+      final invoiceState = truckState == State.paid.name
+          ? State.paid.name
+          : State.unpaid.name;
+      final invoicePercentage = invoiceState == State.paid.name ? '100%' : '75%';
+
+      // 既に invoices に同じ Drive ID または同一親トラックの rentacar invoice があるか探す
+      Map<String, dynamic>? existingTargetInv;
+      for (final inv in invoicesDocs) {
+        final invDriveIds = extractDriveFileIdsFromValue({
+          'pdfUrl': inv['pdfUrl'],
+          'imageUrl': inv['imageUrl'],
+          'receiptUrl': inv['receiptUrl'],
+        });
+        if (embeddedDriveIds.isNotEmpty &&
+            invDriveIds.any(embeddedDriveIds.contains)) {
+          existingTargetInv = inv;
+          break;
+        }
+        final invParent = inv['parentOrderId']?.toString().trim() ?? '';
+        if (invParent == truckId && _isRentacarInvoiceDoc(inv, pdfById)) {
+          existingTargetInv = inv;
+          break;
+        }
+      }
+
+      if (existingTargetInv != null) {
+        final targetInvId = existingTargetInv['id']?.toString().trim() ?? '';
+        if (targetInvId.isEmpty) continue;
+
+        final existingInvPrice =
+            _parsePositiveInt(existingTargetInv['totalAmount']) ??
+                _parsePositiveInt(existingTargetInv['price']) ??
+                0;
+        final mergedInvData = <String, dynamic>{
+          'invoiceCategory': 'rentacar',
+          'parentOrderId': truckId,
+          'relatedOrderId': truckId,
+          'reservationNumber': truckId,
+          if (embeddedPdfUrl.isNotEmpty &&
+              (existingTargetInv['pdfUrl']?.toString().trim() ?? '').isEmpty)
+            'pdfUrl': embeddedPdfUrl,
+          if (embeddedImageUrl.isNotEmpty &&
+              (existingTargetInv['imageUrl']?.toString().trim() ?? '').isEmpty)
+            'imageUrl': embeddedImageUrl,
+          if (embeddedReceiptUrl.isNotEmpty &&
+              (existingTargetInv['receiptUrl']?.toString().trim() ?? '')
+                  .isEmpty)
+            'receiptUrl': embeddedReceiptUrl,
+          if (embeddedReceiptDate.isNotEmpty &&
+              (existingTargetInv['receiptDate']?.toString().trim() ?? '')
+                  .isEmpty)
+            'receiptDate': embeddedReceiptDate,
+          if (embeddedReceiptIssuer.isNotEmpty &&
+              (existingTargetInv['receiptIssuer']?.toString().trim() ?? '')
+                  .isEmpty)
+            'receiptIssuer': embeddedReceiptIssuer,
+          if (embeddedReceiptBase64.isNotEmpty &&
+              (existingTargetInv['receiptImageBase64']?.toString().trim() ?? '')
+                  .isEmpty)
+            'receiptImageBase64': embeddedReceiptBase64,
+          if (resolvedAmount > 0 && existingInvPrice <= 0) ...{
+            'price': resolvedAmount.toString(),
+            'totalAmount': resolvedAmount,
+          },
+          if (invoiceState == State.paid.name &&
+              (existingTargetInv['state']?.toString().trim() ?? '') !=
+                  State.paid.name) ...{
+            'state': State.paid.name,
+            'percentage': '100%',
+            if (resolvedAmount > 0) 'receiptAmount': resolvedAmount,
+          },
+          'lastUpdated': nowIso,
+        };
+
+        final existingRelated =
+            (truckDoc['relatedInvoiceIds'] as List<dynamic>?)
+                    ?.map((e) => e.toString().trim())
+                    .where((e) => e.isNotEmpty)
+                    .toList() ??
+                <String>[];
+        if (!existingRelated.contains(targetInvId)) {
+          existingRelated.add(targetInvId);
+        }
+
+        if (dryRun) {
+          print(
+              '[DRY RUN] Would merge embedded receipt from truck $truckId into invoice $targetInvId and clean truck receipt fields');
+        } else {
+          await _gateway.saveDocument(
+            collectionId: invoicesCollectionId,
+            docId: targetInvId,
+            data: mergedInvData,
+          );
+          existingTargetInv.addAll(mergedInvData);
+
+          final truckCleanData = <String, dynamic>{
+            'relatedInvoiceIds': existingRelated,
+            'rentacarInvoiceId': targetInvId,
+            'lastUpdated': nowIso,
+          };
+          await _gateway.saveDocument(
+            collectionId: ordersCollectionId,
+            docId: truckId,
+            data: truckCleanData,
+            fieldsToDelete: _legacyEmbeddedReceiptFields,
+          );
+          for (final f in _legacyEmbeddedReceiptFields) {
+            truckDoc.remove(f);
+          }
+          truckDoc.addAll(truckCleanData);
+          print(
+              'Merged embedded receipt from truck $truckId into invoice $targetInvId and cleaned truck fields');
+        }
+
+        migratedResults.add(
+          MigratedInvoiceResult(
+            invoiceId: targetInvId,
+            sourceOrderId: truckId,
+            action: MigrationAction.mergedTruckReceiptIntoExistingInvoice,
+            dryRun: dryRun,
+            invoiceCategory: 'rentacar',
+            pdfUrl: embeddedPdfUrl.isNotEmpty ? embeddedPdfUrl : null,
+            imageUrl: embeddedImageUrl.isNotEmpty ? embeddedImageUrl : null,
+            price: resolvedAmount > 0 ? resolvedAmount.toString() : null,
+          ),
+        );
+      } else {
+        final newInvoiceId = _uuid.v4();
+        final truckObjName = truckDoc['objectName']?.toString().trim() ?? '';
+        final invObjName =
+            truckObjName.isNotEmpty ? truckObjName : '$resolvedCompany 領収書';
+        final newInvoiceData = <String, dynamic>{
+          'id': newInvoiceId,
+          'capsuleType': 'invoice',
+          'invoiceCategory': 'rentacar',
+          'parentOrderId': truckId,
+          'relatedOrderId': truckId,
+          'reservationNumber': truckId,
+          'state': invoiceState,
+          'percentage': invoicePercentage,
+          'date': resolvedDate,
+          'invoiceDate': resolvedDate,
+          'price': resolvedAmount > 0 ? resolvedAmount.toString() : '不明',
+          'totalAmount': resolvedAmount,
+          'objectName': invObjName,
+          'reserver': truckDoc['reserver']?.toString().trim() ?? '',
+          'myCompany': resolvedCompany,
+          'BGColor': truckDoc['BGColor']?.toString() ?? '',
+          'url': baseUrl.isNotEmpty ? '$baseUrl/order/$newInvoiceId' : '',
+          'isLineSent': true,
+          'relatedInvoiceIds': <String>[],
+          if (embeddedPdfUrl.isNotEmpty) 'pdfUrl': embeddedPdfUrl,
+          if (embeddedImageUrl.isNotEmpty) 'imageUrl': embeddedImageUrl,
+          if (embeddedReceiptUrl.isNotEmpty) 'receiptUrl': embeddedReceiptUrl,
+          if (embeddedReceiptDate.isNotEmpty)
+            'receiptDate': embeddedReceiptDate,
+          if (resolvedAmount > 0 && invoiceState == State.paid.name)
+            'receiptAmount': resolvedAmount,
+          if (embeddedReceiptIssuer.isNotEmpty)
+            'receiptIssuer': embeddedReceiptIssuer,
+          if (embeddedReceiptBase64.isNotEmpty)
+            'receiptImageBase64': embeddedReceiptBase64,
+          'migratedFromOrderId': truckId,
+          'createdAt':
+              truckDoc['createdAt']?.toString() ?? nowIso,
+          'lastUpdated': nowIso,
+        };
+
+        final existingRelated =
+            (truckDoc['relatedInvoiceIds'] as List<dynamic>?)
+                    ?.map((e) => e.toString().trim())
+                    .where((e) => e.isNotEmpty)
+                    .toList() ??
+                <String>[];
+        if (!existingRelated.contains(newInvoiceId)) {
+          existingRelated.add(newInvoiceId);
+        }
+
+        if (dryRun) {
+          print(
+              '[DRY RUN] Would extract embedded receipt from truck $truckId -> new invoice $newInvoiceId in $invoicesCollectionId');
+        } else {
+          await _gateway.saveDocument(
+            collectionId: invoicesCollectionId,
+            docId: newInvoiceId,
+            data: newInvoiceData,
+          );
+          invoicesDocs.add(newInvoiceData);
+          invoiceDocById[newInvoiceId] = newInvoiceData;
+
+          final truckCleanData = <String, dynamic>{
+            'relatedInvoiceIds': existingRelated,
+            'rentacarInvoiceId': newInvoiceId,
+            'lastUpdated': nowIso,
+          };
+          await _gateway.saveDocument(
+            collectionId: ordersCollectionId,
+            docId: truckId,
+            data: truckCleanData,
+            fieldsToDelete: _legacyEmbeddedReceiptFields,
+          );
+          for (final f in _legacyEmbeddedReceiptFields) {
+            truckDoc.remove(f);
+          }
+          truckDoc.addAll(truckCleanData);
+          print(
+              'Extracted embedded receipt from truck $truckId -> new invoice $newInvoiceId in $invoicesCollectionId');
+        }
+
+        migratedResults.add(
+          MigratedInvoiceResult(
+            invoiceId: newInvoiceId,
+            sourceOrderId: truckId,
+            action: MigrationAction.extractedTruckReceiptToInvoices,
+            dryRun: dryRun,
+            invoiceCategory: 'rentacar',
+            pdfUrl: embeddedPdfUrl.isNotEmpty ? embeddedPdfUrl : null,
+            imageUrl: embeddedImageUrl.isNotEmpty ? embeddedImageUrl : null,
+            price: resolvedAmount > 0 ? resolvedAmount.toString() : null,
+          ),
+        );
+      }
+    }
+
+    return migratedResults;
   }
 
-  /// 全 OrderCapsule の構造・整合性をチェックし、異常があるものを返す
+  /// invoices 内の PDF がある全ドキュメントに対して機械的 OCR で価格を再検証し、差異があれば確認する
+  Future<List<PriceCheckItemResult>> _verifyInvoicePdfPrices({
+    required List<Map<String, dynamic>> invoicesDocs,
+    required List<Map<String, dynamic>> ordersDocs,
+    required List<DrivePdfFile> drivePdfs,
+    required String ordersCollectionId,
+    required String invoicesCollectionId,
+    required Directory tmpDir,
+    required Map<String, File> downloadedPdfsByFileId,
+    required bool dryRun,
+    PriceMismatchResolver? onPriceMismatch,
+  }) async {
+    final pdfById = {for (final pdf in drivePdfs) pdf.id: pdf};
+    final targets = <({String collectionId, Map<String, dynamic> doc})>[
+      for (final doc in invoicesDocs)
+        (collectionId: invoicesCollectionId, doc: doc),
+    ];
+
+    // dryRun 時に未移行のまま残っている orders 上の pdfUrl もチェック対象に含める
+    if (dryRun) {
+      final seenDriveIds = <String>{
+        for (final doc in invoicesDocs)
+          ...extractDriveFileIdsFromValue(doc['pdfUrl']?.toString() ?? ''),
+      };
+      for (final doc in ordersDocs) {
+        final pdfId = extractDriveFileId(doc['pdfUrl']?.toString() ?? '');
+        if (pdfId != null && !seenDriveIds.contains(pdfId)) {
+          targets.add((collectionId: ordersCollectionId, doc: doc));
+        }
+      }
+    }
+
+    final results = <PriceCheckItemResult>[];
+    PriceMismatchDecision? stickyDecision;
+
+    for (final target in targets) {
+      final doc = target.doc;
+      final targetCollection = target.collectionId;
+      final invoiceId = doc['id']?.toString().trim() ?? '';
+      if (invoiceId.isEmpty) continue;
+
+      final pdfUrl = doc['pdfUrl']?.toString().trim() ?? '';
+      final pdfId = extractDriveFileId(pdfUrl);
+      if (pdfId == null) continue;
+
+      final pdfMeta = pdfById[pdfId];
+      final pdfName = pdfMeta?.name ?? '$pdfId.pdf';
+      final recordedPriceRaw = doc['price']?.toString().trim() ?? '';
+      final recordedAmount = _parsePositiveInt(doc['totalAmount']) ??
+          _parsePositiveInt(recordedPriceRaw) ??
+          _parsePositiveInt(doc['receiptAmount']) ??
+          0;
+
+      try {
+        File? localPdf = downloadedPdfsByFileId[pdfId];
+        if (localPdf == null || !await localPdf.exists()) {
+          localPdf = File(path.join(tmpDir.path, 'verify_$pdfId.pdf'));
+          await _gateway.downloadPdf(fileId: pdfId, destination: localPdf);
+          downloadedPdfsByFileId[pdfId] = localPdf;
+        }
+
+        final ocrResult = await _gateway.extractInvoiceMechanical(localPdf);
+        final ocrAmount = ocrResult.totalAmount;
+
+        if (ocrAmount <= 0) {
+          results.add(
+            PriceCheckItemResult(
+              invoiceId: invoiceId,
+              pdfFileId: pdfId,
+              pdfName: pdfName,
+              pdfUrl: pdfUrl,
+              recordedAmount: recordedAmount,
+              ocrAmount: 0,
+              ocrMethod: ocrResult.method,
+              action: PriceCheckAction.ocrUnavailable,
+            ),
+          );
+          continue;
+        }
+
+        if (ocrAmount == recordedAmount) {
+          results.add(
+            PriceCheckItemResult(
+              invoiceId: invoiceId,
+              pdfFileId: pdfId,
+              pdfName: pdfName,
+              pdfUrl: pdfUrl,
+              recordedAmount: recordedAmount,
+              ocrAmount: ocrAmount,
+              appliedAmount: recordedAmount,
+              ocrMethod: ocrResult.method,
+              action: PriceCheckAction.matched,
+            ),
+          );
+          continue;
+        }
+
+        // 差異あり
+        PriceMismatchResolution resolution;
+        if (stickyDecision == PriceMismatchDecision.useOcrForAll) {
+          resolution =
+              const PriceMismatchResolution(PriceMismatchDecision.useOcr);
+        } else if (stickyDecision == PriceMismatchDecision.keepExistingForAll) {
+          resolution =
+              const PriceMismatchResolution(PriceMismatchDecision.keepExisting);
+        } else if (onPriceMismatch != null) {
+          resolution = await onPriceMismatch(
+            PriceMismatchContext(
+              invoiceId: invoiceId,
+              collectionId: targetCollection,
+              objectName: doc['objectName']?.toString().trim() ?? '',
+              date: doc['date']?.toString().trim() ?? '',
+              pdfName: pdfName,
+              pdfUrl: pdfUrl,
+              recordedAmount: recordedAmount,
+              recordedPriceRaw: recordedPriceRaw,
+              ocrAmount: ocrAmount,
+              ocrMethod: ocrResult.method,
+              matchedAmountLines: ocrResult.matchedAmountLines,
+            ),
+          );
+        } else {
+          results.add(
+            PriceCheckItemResult(
+              invoiceId: invoiceId,
+              pdfFileId: pdfId,
+              pdfName: pdfName,
+              pdfUrl: pdfUrl,
+              recordedAmount: recordedAmount,
+              ocrAmount: ocrAmount,
+              ocrMethod: ocrResult.method,
+              action: PriceCheckAction.mismatchUnresolved,
+            ),
+          );
+          continue;
+        }
+
+        var effectiveDecision = resolution.decision;
+        if (effectiveDecision == PriceMismatchDecision.useOcrForAll) {
+          stickyDecision = PriceMismatchDecision.useOcrForAll;
+          effectiveDecision = PriceMismatchDecision.useOcr;
+        } else if (effectiveDecision ==
+            PriceMismatchDecision.keepExistingForAll) {
+          stickyDecision = PriceMismatchDecision.keepExistingForAll;
+          effectiveDecision = PriceMismatchDecision.keepExisting;
+        }
+
+        int? newAmount;
+        bool isManualUpdate = false;
+        if (effectiveDecision == PriceMismatchDecision.useOcr) {
+          newAmount = ocrAmount;
+        } else if (effectiveDecision == PriceMismatchDecision.manual) {
+          final manual = resolution.manualAmount;
+          if (manual != null && manual > 0) {
+            newAmount = manual;
+            isManualUpdate = true;
+          }
+        }
+
+        if (newAmount != null) {
+          if (dryRun) {
+            print(
+                '[DRY RUN] Would update price for $targetCollection/$invoiceId: ¥$recordedAmount -> ¥$newAmount');
+            results.add(
+              PriceCheckItemResult(
+                invoiceId: invoiceId,
+                pdfFileId: pdfId,
+                pdfName: pdfName,
+                pdfUrl: pdfUrl,
+                recordedAmount: recordedAmount,
+                ocrAmount: ocrAmount,
+                appliedAmount: newAmount,
+                ocrMethod: ocrResult.method,
+                action: isManualUpdate
+                    ? PriceCheckAction.dryRunWouldUpdateToManual
+                    : PriceCheckAction.dryRunWouldUpdateToOcr,
+              ),
+            );
+          } else {
+            final nowIso = DateTime.now().toUtc().toIso8601String();
+            final updateData = <String, dynamic>{
+              'price': newAmount.toString(),
+              'totalAmount': newAmount,
+              if (doc.containsKey('receiptAmount') ||
+                  doc['state']?.toString() == State.paid.name)
+                'receiptAmount': newAmount,
+              'lastUpdated': nowIso,
+            };
+            await _gateway.saveDocument(
+              collectionId: targetCollection,
+              docId: invoiceId,
+              data: updateData,
+            );
+            doc.addAll(updateData);
+            print(
+                'Updated price for $targetCollection/$invoiceId: ¥$recordedAmount -> ¥$newAmount');
+            results.add(
+              PriceCheckItemResult(
+                invoiceId: invoiceId,
+                pdfFileId: pdfId,
+                pdfName: pdfName,
+                pdfUrl: pdfUrl,
+                recordedAmount: recordedAmount,
+                ocrAmount: ocrAmount,
+                appliedAmount: newAmount,
+                ocrMethod: ocrResult.method,
+                action: isManualUpdate
+                    ? PriceCheckAction.updatedToManual
+                    : PriceCheckAction.updatedToOcr,
+              ),
+            );
+          }
+        } else if (effectiveDecision == PriceMismatchDecision.keepExisting) {
+          results.add(
+            PriceCheckItemResult(
+              invoiceId: invoiceId,
+              pdfFileId: pdfId,
+              pdfName: pdfName,
+              pdfUrl: pdfUrl,
+              recordedAmount: recordedAmount,
+              ocrAmount: ocrAmount,
+              appliedAmount: recordedAmount,
+              ocrMethod: ocrResult.method,
+              action: PriceCheckAction.keptExisting,
+            ),
+          );
+        } else {
+          results.add(
+            PriceCheckItemResult(
+              invoiceId: invoiceId,
+              pdfFileId: pdfId,
+              pdfName: pdfName,
+              pdfUrl: pdfUrl,
+              recordedAmount: recordedAmount,
+              ocrAmount: ocrAmount,
+              ocrMethod: ocrResult.method,
+              action: PriceCheckAction.skipped,
+            ),
+          );
+        }
+      } catch (e) {
+        print('Price check failed for $targetCollection/$invoiceId ($pdfName): $e');
+        results.add(
+          PriceCheckItemResult(
+            invoiceId: invoiceId,
+            pdfFileId: pdfId,
+            pdfName: pdfName,
+            pdfUrl: pdfUrl,
+            recordedAmount: recordedAmount,
+            ocrAmount: 0,
+            ocrMethod: 'none',
+            action: PriceCheckAction.failed,
+            error: e.toString(),
+          ),
+        );
+      }
+    }
+
+    return results;
+  }
+
+  /// 全 OrderCapsule (orders) および Invoice (invoices) の構造・整合性をチェックし、異常があるものを返す
   static List<CapsuleIssue> validateOrderCapsules(
-    List<Map<String, dynamic>> ordersDocs,
-  ) {
-    final allIds = ordersDocs
+    List<Map<String, dynamic>> ordersDocs, {
+    List<Map<String, dynamic>> invoicesDocs = const [],
+  }) {
+    final truckIds = ordersDocs
         .map((d) => d['id']?.toString().trim() ?? '')
         .where((id) => id.isNotEmpty)
         .toSet();
+    final invoiceIds = invoicesDocs
+        .map((d) => d['id']?.toString().trim() ?? '')
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final allKnownIds = <String>{...truckIds, ...invoiceIds};
     final validStates = State.values.map((s) => s.name).toSet();
     final issues = <CapsuleIssue>[];
 
-    for (final doc in ordersDocs) {
+    void checkDoc(Map<String, dynamic> doc, {required bool isFromInvoicesCollection}) {
       final id = doc['id']?.toString().trim() ?? '';
       final type = doc['capsuleType']?.toString().trim() ?? 'truck';
       final state = doc['state']?.toString().trim() ?? '';
@@ -1478,6 +2629,16 @@ class DrivePdfReconnectWorkflow {
       if (type != 'truck' && type != 'invoice') {
         docErrors.add('capsuleType が不正です ($type)');
       }
+      if (!isFromInvoicesCollection && type == 'invoice') {
+        docWarnings.add('orders に capsuleType=invoice が残っています（invoices へ移行推奨）');
+      }
+      if (!isFromInvoicesCollection && _hasLegacyEmbeddedReceipt(doc)) {
+        docWarnings.add('orders のトラック予約に領収書/PDFフィールドが埋め込まれています');
+      }
+      if (isFromInvoicesCollection && type != 'invoice') {
+        docErrors.add('invoices コレクション内ですが capsuleType が invoice ではありません ($type)');
+      }
+
       if (state.isEmpty || !validStates.contains(state)) {
         docErrors.add('state が不正です ($state)');
       } else if (state == State.unknown.name) {
@@ -1502,19 +2663,20 @@ class DrivePdfReconnectWorkflow {
         docWarnings.add('objectName が未設定または不明です');
       }
       if ((state == State.unpaid.name || state == State.paid.name) &&
-          (price.isEmpty || price == '不明' || price == '0')) {
+          (price.isEmpty || price == '不明' || price == '0') &&
+          type == 'invoice') {
         docWarnings.add('state=$state ですが price が未設定です ($price)');
       }
       if (type == 'invoice') {
         if (parentOrderId.isEmpty) {
           docWarnings.add('invoice カプセルですが parentOrderId が未設定です');
-        } else if (!allIds.contains(parentOrderId)) {
+        } else if (!truckIds.contains(parentOrderId)) {
           docErrors.add('parentOrderId ($parentOrderId) が orders に存在しません');
         }
       } else {
         for (final relId in relatedIds) {
-          if (!allIds.contains(relId)) {
-            docWarnings.add('relatedInvoiceIds 内の $relId が orders に存在しません');
+          if (!allKnownIds.contains(relId)) {
+            docWarnings.add('relatedInvoiceIds 内の $relId が invoices/orders に存在しません');
           }
         }
       }
@@ -1531,45 +2693,14 @@ class DrivePdfReconnectWorkflow {
       }
     }
 
+    for (final doc in ordersDocs) {
+      checkDoc(doc, isFromInvoicesCollection: false);
+    }
+    for (final doc in invoicesDocs) {
+      checkDoc(doc, isFromInvoicesCollection: true);
+    }
+
     return issues;
-  }
-
-  static bool _isRentacarInvoiceChild(
-    Map<String, dynamic> child,
-    Map<String, dynamic> parent,
-    Map<String, DrivePdfFile> pdfById,
-  ) {
-    if (child['reconnectedFromDrive'] == true) return true;
-
-    final childText = [
-      child['myCompany']?.toString() ?? '',
-      child['clientName']?.toString() ?? '',
-      child['objectName']?.toString() ?? '',
-    ].join(' ');
-    if (childText.contains('ニッポンレンタカー') ||
-        childText.contains('レンタカー')) {
-      return true;
-    }
-
-    final pdfId = extractDriveFileId(child['pdfUrl']?.toString() ?? '');
-    if (pdfId != null) {
-      final pdfMeta = pdfById[pdfId];
-      if (pdfMeta != null &&
-          (pdfMeta.name.toLowerCase().startsWith('invoice_') ||
-              pdfMeta.name.contains('ニッポンレンタカー'))) {
-        return true;
-      }
-    }
-
-    final hasRentacarFields =
-        (parent['departureDate']?.toString().trim() ?? '').isNotEmpty ||
-            (parent['pickupLocation']?.toString().trim() ?? '').isNotEmpty ||
-            (parent['carType']?.toString().trim() ?? '').isNotEmpty;
-    if (hasRentacarFields && pdfId != null) {
-      return true;
-    }
-
-    return false;
   }
 
   /// 同一日時・同一内容の重複ファイルをグループ化し、直近の1件のみ残して古いものを破棄する
@@ -1577,8 +2708,10 @@ class DrivePdfReconnectWorkflow {
       _deduplicateDriveFiles({
     required List<DrivePdfFile> files,
     required List<Map<String, dynamic>> ordersDocs,
+    required List<Map<String, dynamic>> invoicesDocs,
     required Set<String> referencedDriveIds,
-    required String collectionId,
+    required String ordersCollectionId,
+    required String invoicesCollectionId,
     required String urlField,
     required bool dryRun,
   }) async {
@@ -1642,18 +2775,24 @@ class DrivePdfReconnectWorkflow {
 
         try {
           // 古い重複ファイルが Firestore で参照されていた場合は最新ファイルへ張り替える
-          final referencingOrders = ordersDocs.where((doc) {
-            final currentId = extractDriveFileId(doc[urlField]?.toString() ?? '');
-            return currentId == older.id;
-          }).toList();
+          final referencingTargets =
+              <({String col, Map<String, dynamic> doc})>[
+            for (final doc in invoicesDocs)
+              if (extractDriveFileId(doc[urlField]?.toString() ?? '') == older.id)
+                (col: invoicesCollectionId, doc: doc),
+            for (final doc in ordersDocs)
+              if (extractDriveFileId(doc[urlField]?.toString() ?? '') == older.id)
+                (col: ordersCollectionId, doc: doc),
+          ];
 
-          if (referencingOrders.isNotEmpty) {
+          if (referencingTargets.isNotEmpty) {
             final newestUrl = await _gateway.ensurePublicWebViewLink(newest.id);
-            for (final doc in referencingOrders) {
+            for (final ref in referencingTargets) {
+              final doc = ref.doc;
               final docId = doc['id']?.toString().trim() ?? '';
               if (docId.isEmpty) continue;
               await _gateway.saveDocument(
-                collectionId: collectionId,
+                collectionId: ref.col,
                 docId: docId,
                 data: {
                   urlField: newestUrl,
@@ -1684,8 +2823,7 @@ class DrivePdfReconnectWorkflow {
     Iterable<String> emailBodies,
   ) {
     final dictionary = <String, List<String>>{};
-    final reservationPattern =
-        RegExp(r'予約番号\s*[:：]\s*([A-Za-z0-9\-_]+)');
+    final reservationPattern = RegExp(r'予約番号\s*[:：]\s*([A-Za-z0-9\-_]+)');
     final departureDatePattern = RegExp(
       r'出発日時\s*[:：]\s*(\d{4}[年/\-.]\d{1,2}[月/\-.]\d{1,2})',
     );
@@ -1736,7 +2874,11 @@ class DrivePdfReconnectWorkflow {
     final unlinkedMatches = candidates.where((id) {
       return ordersDocs.any((doc) {
         final existingPdfUrl = doc['pdfUrl']?.toString().trim() ?? '';
-        return existingPdfUrl.isEmpty && _matchesReservationNumber(doc, id);
+        final existingRentacarId =
+            doc['rentacarInvoiceId']?.toString().trim() ?? '';
+        return existingPdfUrl.isEmpty &&
+            existingRentacarId.isEmpty &&
+            _matchesReservationNumber(doc, id);
       });
     }).toList();
 
@@ -1790,7 +2932,8 @@ class DrivePdfReconnectWorkflow {
       final imgLink = item.imageUrl != null && item.imageUrl!.isNotEmpty
           ? '<a href="${_escapeHtml(item.imageUrl!)}" target="_blank" rel="noopener">JPG</a>'
           : '-';
-      final amountText = (item.totalAmount ?? 0) > 0 ? '¥${item.totalAmount}' : '-';
+      final amountText =
+          (item.totalAmount ?? 0) > 0 ? '¥${item.totalAmount}' : '-';
 
       return '''
       <tr>
@@ -1844,7 +2987,9 @@ class DrivePdfReconnectWorkflow {
     <div class="card"><div class="label">Orphaned</div><div class="value">${summary.orphanedCount}</div></div>
     <div class="card"><div class="label">Matched Existing</div><div class="value">$matchedExistingCount</div></div>
     <div class="card"><div class="label">New Entry</div><div class="value">$newEntryCount</div></div>
-    <div class="card"><div class="label">Consolidated Truck</div><div class="value">${summary.consolidatedTruckCount}</div></div>
+    <div class="card"><div class="label">Migrated to Invoices</div><div class="value">${summary.migratedToInvoicesCount}</div></div>
+    <div class="card"><div class="label">Price Mismatches</div><div class="value">${summary.priceMismatchCount}</div></div>
+    <div class="card"><div class="label">Price Updated</div><div class="value">${summary.priceUpdatedCount}</div></div>
     <div class="card"><div class="label">Discarded Duplicates</div><div class="value">${summary.discardedDuplicatesCount}</div></div>
     <div class="card"><div class="label">Capsule Issues</div><div class="value">${summary.capsuleIssues.length}</div></div>
     <div class="card"><div class="label">Failed</div><div class="value">${summary.failedCount}</div></div>
@@ -1854,7 +2999,7 @@ class DrivePdfReconnectWorkflow {
       <tr>
         <th>Action</th>
         <th>PDF</th>
-        <th>Order ID</th>
+        <th>Invoice ID</th>
         <th>Reservation No.</th>
         <th>Invoice Date</th>
         <th>Amount</th>
@@ -1867,30 +3012,81 @@ class DrivePdfReconnectWorkflow {
     </tbody>
   </table>
 
-  <h2 style="font-size:17px;margin:28px 0 12px;">Consolidated Rent-A-Car Invoices (${summary.consolidatedResults.length})</h2>
+  <h2 style="font-size:17px;margin:28px 0 12px;">Migrated Receipts to invoices (${summary.migratedResults.length})</h2>
   <table>
     <thead>
       <tr>
-        <th>Status</th>
-        <th>Child Invoice ID (Deleted)</th>
-        <th>Parent Truck ID (Updated)</th>
+        <th>Action</th>
+        <th>Invoice ID (invoices)</th>
+        <th>Source Order ID (orders)</th>
+        <th>Category</th>
         <th>Price</th>
         <th>PDF / Image</th>
       </tr>
     </thead>
     <tbody>
-      ${summary.consolidatedResults.isEmpty ? '<tr><td colspan="5">No child Rent-A-Car invoices needed consolidation.</td></tr>' : summary.consolidatedResults.map((c) {
+      ${summary.migratedResults.isEmpty ? '<tr><td colspan="6">No legacy orders receipts needed migration.</td></tr>' : summary.migratedResults.map((m) {
         final links = [
-          if (c.pdfUrl != null) '<a href="${_escapeHtml(c.pdfUrl!)}" target="_blank" rel="noopener">PDF</a>',
-          if (c.imageUrl != null) '<a href="${_escapeHtml(c.imageUrl!)}" target="_blank" rel="noopener">JPG</a>',
+          if (m.pdfUrl != null) '<a href="${_escapeHtml(m.pdfUrl!)}" target="_blank" rel="noopener">PDF</a>',
+          if (m.imageUrl != null) '<a href="${_escapeHtml(m.imageUrl!)}" target="_blank" rel="noopener">JPG</a>',
         ].join(' / ');
         return '''
       <tr>
-        <td><span class="badge ${c.dryRun ? 'badge-dry' : 'badge-match'}">${c.dryRun ? 'DRY RUN' : 'CONSOLIDATED'}</span></td>
-        <td>${_escapeHtml(c.childOrderId)}</td>
-        <td>${_escapeHtml(c.parentTruckOrderId)}</td>
-        <td>${_escapeHtml(c.price ?? '-')}</td>
+        <td><span class="badge ${m.dryRun ? 'badge-dry' : 'badge-match'}">${_escapeHtml(m.action.name)}</span></td>
+        <td>${_escapeHtml(m.invoiceId)}</td>
+        <td>${_escapeHtml(m.sourceOrderId ?? '-')}</td>
+        <td>${_escapeHtml(m.invoiceCategory)}</td>
+        <td>${_escapeHtml(m.price ?? '-')}</td>
         <td>${links.isEmpty ? '-' : links}</td>
+      </tr>''';
+      }).join('\n')}
+    </tbody>
+  </table>
+
+  <h2 style="font-size:17px;margin:28px 0 12px;">PDF Mechanical OCR Price Verification (${summary.priceCheckResults.length})</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Action</th>
+        <th>Invoice ID</th>
+        <th>PDF</th>
+        <th>Recorded</th>
+        <th>Mechanical OCR</th>
+        <th>Applied</th>
+        <th>Method</th>
+        <th>Error</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${summary.priceCheckResults.isEmpty ? '<tr><td colspan="8">No PDF price checks performed.</td></tr>' : summary.priceCheckResults.map((p) {
+        final badge = switch (p.action) {
+          PriceCheckAction.matched ||
+          PriceCheckAction.updatedToOcr ||
+          PriceCheckAction.updatedToManual ||
+          PriceCheckAction.keptExisting =>
+            'badge-match',
+          PriceCheckAction.dryRunWouldUpdateToOcr ||
+          PriceCheckAction.dryRunWouldUpdateToManual ||
+          PriceCheckAction.skipped ||
+          PriceCheckAction.ocrUnavailable =>
+            'badge-dry',
+          PriceCheckAction.mismatchUnresolved ||
+          PriceCheckAction.failed =>
+            'badge-fail',
+        };
+        final pdfLabel = p.pdfUrl != null && p.pdfUrl!.isNotEmpty
+            ? '<a href="${_escapeHtml(p.pdfUrl!)}" target="_blank" rel="noopener">${_escapeHtml(p.pdfName)}</a>'
+            : _escapeHtml(p.pdfName);
+        return '''
+      <tr>
+        <td><span class="badge $badge">${_escapeHtml(p.action.name)}</span></td>
+        <td>${_escapeHtml(p.invoiceId)}</td>
+        <td>$pdfLabel</td>
+        <td>¥${p.recordedAmount}</td>
+        <td>${p.ocrAmount > 0 ? '¥${p.ocrAmount}' : '-'}</td>
+        <td>${p.appliedAmount != null ? '¥${p.appliedAmount}' : '-'}</td>
+        <td>${_escapeHtml(p.ocrMethod)}</td>
+        <td class="err">${_escapeHtml(p.error ?? '')}</td>
       </tr>''';
       }).join('\n')}
     </tbody>

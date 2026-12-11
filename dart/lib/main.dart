@@ -67,6 +67,7 @@ final GoRouter _router = GoRouter(
               editOrderId: state.uri.queryParameters['editId'],
               initialDate: state.uri.queryParameters['date'],
               initialStateName: state.uri.queryParameters['state'],
+              initialCategory: state.uri.queryParameters['category'],
             );
           },
         ),

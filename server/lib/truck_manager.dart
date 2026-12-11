@@ -6,7 +6,6 @@ import 'package:path/path.dart' as path;
 import 'package:truck_manager/services/asset_loader.dart';
 import 'package:truck_manager/services/pdf_service.dart';
 import 'package:truck_manager/services/firestore_service.dart';
-import 'package:truck_manager/services/line.dart';
 import 'package:truck_manager/services/notify.dart';
 import 'package:shared/capsules.dart';
 import 'package:truck_manager/services/gdrive_service.dart';
@@ -24,6 +23,14 @@ class AppService {
   AppService(this._pdf, this._drive, this._firestore, this._gmail,
       this._spreadsheet);
 
+  Future<String> _readAssetOrDefault(String key, String fallback) async {
+    try {
+      return await AssetLoader.readAsset(key);
+    } catch (_) {
+      return fallback;
+    }
+  }
+
   Future<void> runInvoiceSyncWorkflow() async {
     print('Invoice processing workflow started.');
     final baseUrl = await AssetLoader.readAsset("BASE_URL");
@@ -34,7 +41,10 @@ class AppService {
         await tmp.create();
       }
 
-      final collectionId = await AssetLoader.readAsset("FIRESTORE_COLLECTION");
+      final ordersCollectionId =
+          await AssetLoader.readAsset("FIRESTORE_COLLECTION");
+      final invoicesCollectionId = await _readAssetOrDefault(
+          "FIRESTORE_INVOICES_COLLECTION", "invoices");
 
       //メールの検索
       final target = await AssetLoader.readAsset("TARGET");
@@ -74,11 +84,11 @@ class AppService {
               InvoiceCapsule invoice =
                   await _pdf.ExtractInvoiceCapsule(pdfFile);
 
-              OrderCapsule order = OrderCapsule(id: uuid.v4());
+              Map<String, dynamic>? parentTruckDoc;
               try {
-                List<Map<String, dynamic>> existingDocs = [];
+                List<Map<String, dynamic>> candidateTruckDocs = [];
                 if (invoice.relatedOrderId.isNotEmpty) {
-                  print("予約番号 ${invoice.relatedOrderId} に対応するドキュメントを取得中...");
+                  print("予約番号 ${invoice.relatedOrderId} に対応するトラック予約を取得中...");
                   final idFilter = Filter(
                     fieldFilter: FieldFilter(
                       field: FieldReference(fieldPath: 'id'),
@@ -86,15 +96,20 @@ class AppService {
                       value: Value(stringValue: invoice.relatedOrderId),
                     ),
                   );
-                  existingDocs = await _firestore.queryDocuments(
-                    collectionId: collectionId,
+                  final docs = await _firestore.queryDocuments(
+                    collectionId: ordersCollectionId,
                     filter: idFilter,
                   );
+                  candidateTruckDocs = docs
+                      .where((d) =>
+                          (d['capsuleType']?.toString().trim() ?? 'truck') !=
+                          'invoice')
+                      .toList();
                 }
 
-                if (existingDocs.isEmpty && invoice.invoiceDate.isNotEmpty) {
-                  print("${invoice.invoiceDate}に対応するドキュメントを取得中...");
-                  // PDFから抽出した日付で検索
+                if (candidateTruckDocs.isEmpty &&
+                    invoice.invoiceDate.isNotEmpty) {
+                  print("${invoice.invoiceDate}に対応するトラック予約を取得中...");
                   final filter = Filter(
                     fieldFilter: FieldFilter(
                       field: FieldReference(fieldPath: 'date'),
@@ -102,17 +117,24 @@ class AppService {
                       value: Value(stringValue: invoice.invoiceDate),
                     ),
                   );
-
-                  existingDocs = await _firestore.queryDocuments(
-                    collectionId: collectionId,
+                  final docs = await _firestore.queryDocuments(
+                    collectionId: ordersCollectionId,
                     filter: filter,
                   );
+                  candidateTruckDocs = docs
+                      .where((d) =>
+                          (d['capsuleType']?.toString().trim() ?? 'truck') !=
+                          'invoice')
+                      .toList();
                 }
 
-                if (existingDocs.isNotEmpty) {
-                  print("既存のOrderCapsuleが見つかりました。復元します。");
-                  // 既存データから復元
-                  order = OrderCapsule.fromJson(existingDocs.first);
+                if (candidateTruckDocs.length == 1) {
+                  parentTruckDoc = candidateTruckDocs.first;
+                  print(
+                      "親トラック予約が見つかりました: ${parentTruckDoc['id']}");
+                } else if (candidateTruckDocs.length > 1) {
+                  // 複数候補がある場合は最初のトラック予約を暫定候補とし、シフト確認後に絞れる場合は上書き
+                  parentTruckDoc = candidateTruckDocs.first;
                 }
               } catch (e, stackTrace) {
                 GASNotifyService.notifyErrorToGas(
@@ -173,6 +195,56 @@ class AppService {
                 );
               }
 
+              final parentTruckId =
+                  parentTruckDoc?['id']?.toString().trim() ?? '';
+
+              // invoices コレクション内の既存レンタカー領収書を検索（再処理時の重複防止）
+              Map<String, dynamic>? existingInvoiceDoc;
+              try {
+                if (parentTruckId.isNotEmpty) {
+                  final parentFilter = Filter(
+                    fieldFilter: FieldFilter(
+                      field: FieldReference(fieldPath: 'parentOrderId'),
+                      op: 'EQUAL',
+                      value: Value(stringValue: parentTruckId),
+                    ),
+                  );
+                  final existingInvoices = await _firestore.queryDocuments(
+                    collectionId: invoicesCollectionId,
+                    filter: parentFilter,
+                  );
+                  for (final inv in existingInvoices) {
+                    final cat = inv['invoiceCategory']?.toString().trim() ?? '';
+                    final company = inv['myCompany']?.toString() ?? '';
+                    if (cat == 'rentacar' ||
+                        company.contains('ニッポンレンタカー') ||
+                        company.contains('レンタカー')) {
+                      existingInvoiceDoc = inv;
+                      break;
+                    }
+                  }
+                }
+                if (existingInvoiceDoc == null &&
+                    invoice.invoiceNumber.trim().isNotEmpty) {
+                  final numFilter = Filter(
+                    fieldFilter: FieldFilter(
+                      field: FieldReference(fieldPath: 'invoiceNumber'),
+                      op: 'EQUAL',
+                      value: Value(stringValue: invoice.invoiceNumber.trim()),
+                    ),
+                  );
+                  final byNum = await _firestore.queryDocuments(
+                    collectionId: invoicesCollectionId,
+                    filter: numFilter,
+                  );
+                  if (byNum.isNotEmpty) {
+                    existingInvoiceDoc = byNum.first;
+                  }
+                }
+              } catch (e) {
+                print('Warning: failed to check existing invoice in $invoicesCollectionId: $e');
+              }
+
               invoice =
                   await _pdf.processToJpgWithWatermark(pdfFile, shift, invoice);
 
@@ -187,27 +259,48 @@ class AppService {
 
               invoice.invoiceImgPath = imgUrl;
 
-              order.AggregatedData(
-                  shift: shift, invoice: invoice, status: State.unpaid);
+              final isExistingInvoice = existingInvoiceDoc != null;
+              final invoiceId = isExistingInvoice
+                  ? (existingInvoiceDoc['id']?.toString().trim().isNotEmpty == true
+                      ? existingInvoiceDoc['id'].toString().trim()
+                      : uuid.v4())
+                  : uuid.v4();
+              final existingInvoiceOrder = isExistingInvoice
+                  ? OrderCapsule.fromJson(existingInvoiceDoc)
+                  : null;
+              final targetState = existingInvoiceOrder?.state == State.paid
+                  ? State.paid
+                  : State.unpaid;
 
-              await _firestore.saveDocument(
-                collectionId: collectionId,
-                docId: order.id,
-                data: {
-                  ...order.toJson(),
-                  'imageUrl': imgUrl,
-                  'pdfUrl': pdfUrl,
-                  'createdAt': DateTime.now().toUtc().toIso8601String(),
-                  'state': State.unpaid.name,
-                },
+              final invoiceOrder = OrderCapsule(
+                id: invoiceId,
+                capsuleType: 'invoice',
+                parentOrderId: parentTruckId,
               );
+              invoiceOrder.AggregatedData(
+                shift: shift,
+                invoice: invoice,
+                status: targetState,
+              );
+              invoiceOrder.capsuleType = 'invoice';
+              invoiceOrder.parentOrderId = parentTruckId;
 
-              // 処理が成功したらメールを既読にする
-              if (!(await AssetLoader.isDebug())) {
-                await _gmail.markAsRead(message.id!);
-                print('Marked email ${message.id} as read.');
+              if (shift.id == '404' && parentTruckDoc != null) {
+                final parentObj =
+                    parentTruckDoc['objectName']?.toString().trim() ?? '';
+                final parentReserver =
+                    parentTruckDoc['reserver']?.toString().trim() ?? '';
+                if (parentObj.isNotEmpty &&
+                    parentObj != '対応した行事がわかりません') {
+                  invoiceOrder.objectName = parentObj;
+                }
+                if (parentReserver.isNotEmpty &&
+                    parentReserver != '予約者が不明です') {
+                  invoiceOrder.reserver = parentReserver;
+                }
               }
-              order.url = "$baseUrl/order/${order.id}";
+
+              invoiceOrder.url = "$baseUrl/order/${invoiceOrder.id}";
 
               ColorService colService = await ColorService.Create();
               String? eMail = await _gmail.GetOriginalSender(message.id!);
@@ -215,10 +308,70 @@ class AppService {
                 eMail = eMail.split(" ")[0];
               }
               HSL color = await colService.GetColor(eMail);
-              color.L = order.getIdealLightness();
-              order.BGColor = color.ToRGBSt();
+              color.L = invoiceOrder.getIdealLightness();
+              invoiceOrder.BGColor = color.ToRGBSt();
 
-              orders.add(order);
+              final nowIso = DateTime.now().toUtc().toIso8601String();
+              final resolvedCompany = invoice.myCompany.trim().isNotEmpty
+                  ? invoice.myCompany.trim()
+                  : 'ニッポンレンタカー';
+              final reservationNumber = invoice.relatedOrderId.trim().isNotEmpty
+                  ? invoice.relatedOrderId.trim()
+                  : parentTruckId;
+
+              await _firestore.saveDocument(
+                collectionId: invoicesCollectionId,
+                docId: invoiceOrder.id,
+                data: {
+                  ...invoiceOrder.toJson(),
+                  'capsuleType': 'invoice',
+                  'invoiceCategory': 'rentacar',
+                  'parentOrderId': parentTruckId,
+                  'relatedOrderId': parentTruckId,
+                  if (reservationNumber.isNotEmpty)
+                    'reservationNumber': reservationNumber,
+                  'clientName': invoice.clientName,
+                  'myCompany': resolvedCompany,
+                  'invoiceDate': invoice.invoiceDate,
+                  'totalAmount': invoice.totalAmount,
+                  'invoiceNumber': invoice.invoiceNumber,
+                  'invoiceImgPath': imgUrl,
+                  'imageUrl': imgUrl,
+                  'pdfUrl': pdfUrl,
+                  'lastUpdated': nowIso,
+                  if (!isExistingInvoice) 'createdAt': nowIso,
+                  'state': invoiceOrder.state.name,
+                },
+              );
+
+              if (parentTruckId.isNotEmpty) {
+                final existingRelated =
+                    (parentTruckDoc?['relatedInvoiceIds'] as List<dynamic>?)
+                            ?.map((e) => e.toString().trim())
+                            .where((e) => e.isNotEmpty)
+                            .toList() ??
+                        <String>[];
+                if (!existingRelated.contains(invoiceOrder.id)) {
+                  existingRelated.add(invoiceOrder.id);
+                }
+                await _firestore.saveDocument(
+                  collectionId: ordersCollectionId,
+                  docId: parentTruckId,
+                  data: {
+                    'relatedInvoiceIds': existingRelated,
+                    'rentacarInvoiceId': invoiceOrder.id,
+                    'lastUpdated': nowIso,
+                  },
+                );
+              }
+
+              // 処理が成功したらメールを既読にする
+              if (!(await AssetLoader.isDebug())) {
+                await _gmail.markAsRead(message.id!);
+                print('Marked email ${message.id} as read.');
+              }
+
+              orders.add(invoiceOrder);
             } catch (e, stackTrace) {
               print('Error processing attachment for email ${message.id}: $e');
               print(stackTrace);

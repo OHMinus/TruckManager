@@ -11,6 +11,7 @@ import '../services/ai_service.dart';
 import '../services/firestore_service.dart';
 import '../services/gdrive_service.dart';
 import '../services/watermark_service.dart';
+import '../utils/billing_utils.dart';
 
 class TruckOrderFormPage extends StatefulWidget {
   final String? initialOrderId;
@@ -64,6 +65,9 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
 
   model.State _selectedState = model.State.reserved;
   String? _editingOrderId;
+  String? _existingRentacarInvoiceId;
+  String? _existingImageBase64;
+  String? _existingImageUrl;
   List<OrderRecord> _existingTruckOrders = [];
   bool _isLoadingExisting = false;
 
@@ -160,10 +164,15 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     final raw = record.raw;
     setState(() {
       _editingOrderId = record.id;
+      _existingRentacarInvoiceId =
+          raw['rentacarInvoiceId']?.toString().trim().isNotEmpty == true
+              ? raw['rentacarInvoiceId'].toString().trim()
+              : null;
+      _existingImageBase64 = null;
+      _existingImageUrl = null;
       _objectNameController.text = c.objectName;
       if (c.date.isNotEmpty) _dateController.text = c.date;
-      _priceController.text =
-          (c.price == '不明') ? '' : c.price;
+      _priceController.text = (c.price == '不明') ? '' : c.price;
       _reserverController.text = c.reserver;
       _carTypeController.text = raw['carType']?.toString() ?? '';
       _pickupLocationController.text =
@@ -186,14 +195,95 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
         _priceController.text = rawAmount.toString();
       }
 
+      final legacyBase64 =
+          (raw['receiptImageBase64']?.toString().trim() ?? '').isNotEmpty
+              ? raw['receiptImageBase64'].toString().trim()
+              : (raw['invoiceImageBase64']?.toString().trim() ?? '');
+      if (legacyBase64.isNotEmpty) {
+        _existingImageBase64 = legacyBase64;
+      }
+      final legacyUrl =
+          (raw['receiptUrl']?.toString().trim() ?? '').isNotEmpty
+              ? raw['receiptUrl'].toString().trim()
+              : (raw['imageUrl']?.toString().trim() ?? '');
+      if (legacyUrl.isNotEmpty) {
+        _existingImageUrl = legacyUrl;
+      }
+
       _selectedState = overrideState ??
           (c.state == model.State.unknown ? model.State.reserved : c.state);
     });
+
+    _loadLinkedRentacarInvoice(record, overrideState: overrideState);
+  }
+
+  Future<void> _loadLinkedRentacarInvoice(
+    OrderRecord record, {
+    model.State? overrideState,
+  }) async {
+    try {
+      final linked = await _firestoreService.getRelatedInvoicesForOrder(
+        record.id,
+        record.capsule.relatedInvoiceIds,
+      );
+      if (!mounted || _editingOrderId != record.id) return;
+
+      final breakdown = calculateTruckCostBreakdown(record, linked);
+      if (breakdown.rentacarInvoices.isEmpty) return;
+
+      final rentacar = breakdown.rentacarInvoices.first;
+      final invRaw = rentacar.raw;
+      final invAmount = extractOrderAmount(rentacar);
+      final invDate = (invRaw['receiptDate']?.toString().trim() ?? '').isNotEmpty
+          ? invRaw['receiptDate'].toString().trim()
+          : ((invRaw['invoiceDate']?.toString().trim() ?? '').isNotEmpty
+              ? invRaw['invoiceDate'].toString().trim()
+              : rentacar.capsule.date);
+      final invIssuer =
+          (invRaw['receiptIssuer']?.toString().trim() ?? '').isNotEmpty
+              ? invRaw['receiptIssuer'].toString().trim()
+              : (invRaw['myCompany']?.toString().trim() ?? '');
+      final invBase64 =
+          (invRaw['receiptImageBase64']?.toString().trim() ?? '').isNotEmpty
+              ? invRaw['receiptImageBase64'].toString().trim()
+              : (invRaw['invoiceImageBase64']?.toString().trim() ?? '');
+      final invUrl = (invRaw['receiptUrl']?.toString().trim() ?? '').isNotEmpty
+          ? invRaw['receiptUrl'].toString().trim()
+          : (invRaw['imageUrl']?.toString().trim() ?? '');
+
+      setState(() {
+        _existingRentacarInvoiceId = rentacar.id;
+        if (invAmount > 0) {
+          _priceController.text = invAmount.toString();
+        }
+        if (invDate.isNotEmpty) {
+          _receiptDateController.text = invDate;
+        }
+        if (invIssuer.isNotEmpty) {
+          _receiptIssuerController.text = invIssuer;
+        }
+        if (invBase64.isNotEmpty) {
+          _existingImageBase64 = invBase64;
+        }
+        if (invUrl.isNotEmpty) {
+          _existingImageUrl = invUrl;
+        }
+        if (overrideState == null &&
+            rentacar.capsule.state.index > _selectedState.index) {
+          _selectedState = rentacar.capsule.state;
+        }
+      });
+    } catch (e) {
+      debugPrint('Failed to load linked rentacar invoice: $e');
+    }
   }
 
   void _switchToNewMode() {
     setState(() {
       _editingOrderId = null;
+      _existingRentacarInvoiceId = null;
+      _existingImageBase64 = null;
+      _existingImageUrl = null;
       _objectNameController.clear();
       _priceController.clear();
       _reserverController.clear();
@@ -368,8 +458,11 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
       }
 
       final isPaid = _selectedState == model.State.paid;
+      final effectiveDriveUrl = driveUrl ?? _existingImageUrl;
+      final effectiveBase64 = imageBase64 ?? _existingImageBase64;
       final savedId = await _firestoreService.upsertTruckOrder(
         existingOrderId: _editingOrderId,
+        existingRentacarInvoiceId: _existingRentacarInvoiceId,
         objectName: objectName,
         date: dateStr,
         state: _selectedState,
@@ -382,9 +475,9 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
         receiptDate: isPaid ? receiptDate : '',
         receiptAmount: isPaid ? parsedAmount : null,
         receiptIssuer: issuer,
-        receiptUrl: isPaid ? driveUrl : null,
-        receiptImageBase64: isPaid ? imageBase64 : null,
-        imageUrl: !isPaid ? driveUrl : null,
+        receiptUrl: isPaid ? effectiveDriveUrl : null,
+        receiptImageBase64: effectiveBase64,
+        imageUrl: !isPaid ? effectiveDriveUrl : null,
       );
 
       if (!mounted) return;
@@ -885,6 +978,24 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
                   ),
                 ],
               ),
+            ] else if (_existingImageBase64 != null) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  color: Colors.grey[200],
+                  constraints: const BoxConstraints(maxHeight: 200),
+                  child: Image.memory(
+                    base64Decode(_existingImageBase64!),
+                    fit: BoxFit.contain,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '登録済みの領収書画像（新しい画像を選択すると差し替わります）',
+                style: TextStyle(color: Colors.grey[700], fontSize: 12),
+              ),
+              const SizedBox(height: 8),
             ],
             Wrap(
               spacing: 10,

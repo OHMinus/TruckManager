@@ -109,14 +109,18 @@ class _CalendarPageState extends State<CalendarPage> {
   void _updateRecords(List<OrderRecord> records) {
     final byId = <String, OrderRecord>{for (final r in records) r.id: r};
     final grouped = <DateTime, List<OrderRecord>>{};
+    final dedupedForBilling = deduplicateBilledRecords(records);
     int unpaidSum = 0;
     int unpaidCount = 0;
 
-    for (final rec in records) {
+    for (final rec in dedupedForBilling) {
       if (rec.capsule.state == model.State.unpaid) {
         unpaidCount++;
         unpaidSum += extractOrderAmount(rec);
       }
+    }
+
+    for (final rec in records) {
       final date = extractEffectiveDate(rec);
       if (date != null) {
         grouped.putIfAbsent(date, () => []).add(rec);
@@ -175,8 +179,17 @@ class _CalendarPageState extends State<CalendarPage> {
     return list;
   }
 
+  int? _resolveDisplayOverrideAmount(OrderRecord rec) {
+    if (!rec.capsule.isTruckReservation) return null;
+    if (extractOrderAmount(rec) > 0) return null;
+    final linked = findLinkedInvoicesInMemory(rec.id, _allRecords);
+    if (linked.isEmpty) return null;
+    final breakdown = calculateTruckCostBreakdown(rec, linked);
+    return breakdown.rentacarAmount > 0 ? breakdown.rentacarAmount : null;
+  }
+
   List<OrderRecord> _unpaidRecords() {
-    final list = _allRecords
+    final list = deduplicateBilledRecords(_allRecords)
         .where((rec) => rec.capsule.state == model.State.unpaid)
         .toList();
     list.sort((a, b) {
@@ -278,7 +291,7 @@ class _CalendarPageState extends State<CalendarPage> {
       ),
       builder: (sheetContext) {
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -525,7 +538,7 @@ class _CalendarPageState extends State<CalendarPage> {
     final filtered = _filteredDisplayRecords();
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
       children: [
         Row(
           children: [
@@ -589,13 +602,13 @@ class _CalendarPageState extends State<CalendarPage> {
             ],
           ),
         ),
-        const SizedBox(height: 12),
-        _buildCalendarCard(isCompact: true),
-        const SizedBox(height: 14),
-        _buildOrdersControls(isDesktop: false),
-        const SizedBox(height: 10),
-        _buildOrdersSectionHeader(filtered.length),
         const SizedBox(height: 8),
+        _buildCalendarCard(isCompact: true),
+        const SizedBox(height: 8),
+        _buildOrdersControls(isDesktop: false),
+        const SizedBox(height: 8),
+        _buildOrdersSectionHeader(filtered.length),
+        const SizedBox(height: 6),
         if (filtered.isEmpty)
           _buildOrdersEmptyState()
         else
@@ -603,6 +616,7 @@ class _CalendarPageState extends State<CalendarPage> {
             (rec) => OrderCard(
               record: rec,
               resolvedEventName: resolveEventName(rec, _recordsById),
+              overrideAmount: _resolveDisplayOverrideAmount(rec),
               showDate: _viewMode != _OrderListViewMode.selectedDay,
               onTap: () => context.push('/order/${rec.id}'),
             ),
@@ -716,6 +730,8 @@ class _CalendarPageState extends State<CalendarPage> {
                                         record: rec,
                                         resolvedEventName:
                                             resolveEventName(rec, _recordsById),
+                                        overrideAmount:
+                                            _resolveDisplayOverrideAmount(rec),
                                         showDate: _viewMode !=
                                             _OrderListViewMode.selectedDay,
                                         onTap: () =>
@@ -805,9 +821,9 @@ class _CalendarPageState extends State<CalendarPage> {
       child: Padding(
         padding: EdgeInsets.fromLTRB(
           isCompact ? 8 : 14,
-          12,
+          isCompact ? 6 : 12,
           isCompact ? 8 : 14,
-          12,
+          isCompact ? 8 : 12,
         ),
         child: Column(
           children: [
@@ -890,8 +906,8 @@ class _CalendarPageState extends State<CalendarPage> {
               focusedDay: _focusedDay,
               calendarFormat: _calendarFormat,
               headerVisible: false,
-              rowHeight: isCompact ? 42 : 46,
-              daysOfWeekHeight: 24,
+              rowHeight: isCompact ? 34 : 46,
+              daysOfWeekHeight: isCompact ? 20 : 24,
               availableGestures: AvailableGestures.horizontalSwipe,
               startingDayOfWeek: StartingDayOfWeek.sunday,
               eventLoader: _getEventsForDay,
@@ -915,7 +931,7 @@ class _CalendarPageState extends State<CalendarPage> {
               },
               calendarStyle: CalendarStyle(
                 outsideDaysVisible: true,
-                cellMargin: const EdgeInsets.all(3),
+                cellMargin: const EdgeInsets.all(2),
                 todayDecoration: BoxDecoration(
                   color: const Color(0xFF4F46E5).withValues(alpha: 0.16),
                   shape: BoxShape.circle,
@@ -1010,41 +1026,83 @@ class _CalendarPageState extends State<CalendarPage> {
     final dayCount = _getEventsForDay(_selectedDay ?? _focusedDay).length;
     final monthCount = _recordsForCurrentMonth().length;
 
+    ChoiceChip modeChip({
+      required String label,
+      required _OrderListViewMode mode,
+      required VoidCallback onSelected,
+    }) {
+      return ChoiceChip(
+        label: Text(label),
+        selected: _viewMode == mode,
+        showCheckmark: false,
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 0),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+        labelStyle: const TextStyle(fontSize: 12),
+        onSelected: (_) => onSelected(),
+      );
+    }
+
+    final modeChips = <Widget>[
+      modeChip(
+        label: '選択日 ($dayCount)',
+        mode: _OrderListViewMode.selectedDay,
+        onSelected: () {
+          setState(() => _viewMode = _OrderListViewMode.selectedDay);
+        },
+      ),
+      modeChip(
+        label: '表示月 ($monthCount)',
+        mode: _OrderListViewMode.currentMonth,
+        onSelected: () {
+          setState(() => _viewMode = _OrderListViewMode.currentMonth);
+        },
+      ),
+      modeChip(
+        label: '未払い ($_unpaidCount)',
+        mode: _OrderListViewMode.unpaid,
+        onSelected: () {
+          setState(() {
+            _viewMode = _OrderListViewMode.unpaid;
+            _statusFilter = null;
+          });
+        },
+      ),
+    ];
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            ChoiceChip(
-              label: Text('選択日 ($dayCount)'),
-              selected: _viewMode == _OrderListViewMode.selectedDay,
-              onSelected: (_) {
-                setState(() => _viewMode = _OrderListViewMode.selectedDay);
-              },
-            ),
-            ChoiceChip(
-              label: Text('表示月 ($monthCount)'),
-              selected: _viewMode == _OrderListViewMode.currentMonth,
-              onSelected: (_) {
-                setState(() => _viewMode = _OrderListViewMode.currentMonth);
-              },
-            ),
-            ChoiceChip(
-              label: Text('未払い ($_unpaidCount)'),
-              selected: _viewMode == _OrderListViewMode.unpaid,
-              onSelected: (_) {
-                setState(() {
-                  _viewMode = _OrderListViewMode.unpaid;
-                  _statusFilter = null;
-                });
-              },
-            ),
-            if (!isDesktop)
+        if (isDesktop)
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: modeChips,
+          )
+        else
+          Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      modeChips[0],
+                      const SizedBox(width: 6),
+                      modeChips[1],
+                      const SizedBox(width: 6),
+                      modeChips[2],
+                    ],
+                  ),
+                ),
+              ),
               IconButton(
                 tooltip: 'イベント名で検索',
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                padding: EdgeInsets.zero,
                 onPressed: () {
                   setState(() => _showMobileSearch = !_showMobileSearch);
                 },
@@ -1055,8 +1113,8 @@ class _CalendarPageState extends State<CalendarPage> {
                   color: const Color(0xFF4F46E5),
                 ),
               ),
-          ],
-        ),
+            ],
+          ),
         if (isDesktop || _showMobileSearch || _searchQuery.isNotEmpty) ...[
           const SizedBox(height: 8),
           TextField(

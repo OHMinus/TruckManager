@@ -1,4 +1,3 @@
-import 'package:truck_manager/services/line.dart';
 import 'package:truck_manager/services/mail.dart';
 import 'package:truck_manager/services/asset_loader.dart';
 import 'package:truck_manager/services/notify.dart';
@@ -45,6 +44,7 @@ class RentACarWorkflow {
         final parsedData = await _parseEmailBody(body);
         DateTime date = DateTime.now();
         OrderCapsule order = OrderCapsule();
+        Map<String, dynamic>? existingRaw;
         // 予約番号が不明の場合はUUIDを生成して設定
         if (parsedData['予約番号'] == '不明') {
           var uuid = Uuid();
@@ -114,7 +114,8 @@ class RentACarWorkflow {
 
             if (existingDocs.isNotEmpty) {
               print("既存のOrderCapsuleが見つかりました。復元します。");
-              order = OrderCapsule.fromJson(existingDocs.first);
+              existingRaw = existingDocs.first;
+              order = OrderCapsule.fromJson(existingRaw);
             } else {
               print("該当するOrderCapsuleは見つかりませんでした。");
             }
@@ -123,14 +124,28 @@ class RentACarWorkflow {
                 "faital error in retriving order: $e \n $stackTrace");
           }
 
-         order = OrderCapsule(
-          state : State.reserved,
-          date :   DateFormat('yyyy-MM-dd').format(date),
+        final resolvedId = (parsedData['予約番号'] != null &&
+                parsedData['予約番号']!.isNotEmpty &&
+                parsedData['予約番号'] != '不明')
+            ? parsedData['予約番号']!
+            : (order.id.isNotEmpty
+                ? order.id
+                : DateTime.now().millisecondsSinceEpoch.toString());
+        final preservedRelatedInvoiceIds =
+            List<String>.from(order.relatedInvoiceIds);
+        final preservedRentacarInvoiceId =
+            existingRaw?['rentacarInvoiceId']?.toString().trim() ?? '';
+
+        order = OrderCapsule(
+          state: State.reserved,
+          date: DateFormat('yyyy-MM-dd').format(date),
           reserver: parsedData['お名前'] ?? '',
-          lastUpdated : DateTime.now(),
-          price : '不明',
-          url : "$baseUrl/order/${order.id}",
-          id : parsedData['予約番号'] ?? '',
+          lastUpdated: DateTime.now(),
+          price: '不明',
+          url: "$baseUrl/order/$resolvedId",
+          id: resolvedId,
+          relatedInvoiceIds: preservedRelatedInvoiceIds,
+          capsuleType: 'truck',
         );
         order.percentage = "${order.getPercentageValue()}%";
 
@@ -194,8 +209,7 @@ class RentACarWorkflow {
         order.BGColor = color.ToRGBSt();
 
         // Save to Firestore
-        String docId = parsedData['予約番号'] ?? DateTime.now().millisecondsSinceEpoch.toString();
-        if (docId == '不明') docId = DateTime.now().millisecondsSinceEpoch.toString();
+        String docId = resolvedId;
         await _firestore.saveDocument(
           collectionId: collectionId,
           docId: docId,
@@ -204,8 +218,10 @@ class RentACarWorkflow {
             "carType": parsedData['クラス'] ?? '',
             "pickupLocation": parsedData['出発店舗'] ?? '',
             "returnDate": parsedData['返却日時'] ?? '',
-            "departureDate": parsedData['出発日時'] ?? '',  
+            "departureDate": parsedData['出発日時'] ?? '',
             'state': State.reserved.name,
+            if (preservedRentacarInvoiceId.isNotEmpty)
+              'rentacarInvoiceId': preservedRentacarInvoiceId,
           },
         );
 

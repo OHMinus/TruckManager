@@ -96,6 +96,15 @@ void main() {
 
       const text3 = 'お支払い総合計 25, 000円';
       expect(InvoiceCapsule.fromPdfText(text3).totalAmount, 25000);
+
+      const text4 = 'お支払金額 ¥31,400';
+      expect(InvoiceCapsule.fromPdfText(text4).totalAmount, 31400);
+
+      const text5 = 'ご精算金額 22,500円';
+      expect(InvoiceCapsule.fromPdfText(text5).totalAmount, 22500);
+
+      const text6 = 'ご利用金額 14,800円';
+      expect(InvoiceCapsule.fromPdfText(text6).totalAmount, 14800);
     });
 
     test('fromPdfText prioritizes issue/usage date over payment deadline', () {

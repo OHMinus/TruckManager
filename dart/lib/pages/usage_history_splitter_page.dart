@@ -1299,6 +1299,7 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
           invoiceImageBase64: imageBase64,
           imageUrl: driveUrl,
           memo: memo,
+          invoiceCategory: 'related',
         );
 
         savedSummaries.add(

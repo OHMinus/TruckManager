@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared/capsules.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -6,12 +8,17 @@ class OrderRecord {
   final String id;
   final OrderCapsule capsule;
   final Map<String, dynamic> raw;
+  final String collection;
 
-  const OrderRecord({
+  OrderRecord({
     required this.id,
     required this.capsule,
     required this.raw,
-  });
+    String? collection,
+  }) : collection = collection ??
+            (capsule.isInvoice
+                ? FirestoreService.invoicesCollection
+                : FirestoreService.ordersCollection);
 }
 
 class TruckOrderCandidate {
@@ -39,6 +46,9 @@ class DuplicateOrderCandidate {
 }
 
 class FirestoreService {
+  static const String ordersCollection = 'orders';
+  static const String invoicesCollection = 'invoices';
+
   final FirebaseFirestore _firestore = FirebaseFirestore.instanceFor(
     app: Firebase.app(),
     databaseId: 'truck',
@@ -57,7 +67,9 @@ class FirestoreService {
     String orderId,
     Map<String, dynamic> data, {
     String? action,
+    String? collection,
   }) async {
+    final targetCol = (collection ?? ordersCollection).trim();
     try {
       final historyData = Map<String, dynamic>.from(data);
       historyData.remove('invoiceImageBase64');
@@ -67,7 +79,7 @@ class FirestoreService {
         historyData['action'] = action;
       }
       await _firestore
-          .collection('orders')
+          .collection(targetCol)
           .doc(orderId)
           .collection(_historySubCollection)
           .add(historyData);
@@ -77,28 +89,39 @@ class FirestoreService {
   }
 
   /// 予約・請求書ドキュメントの更新履歴を新しい順で取得する
-  Future<List<Map<String, dynamic>>> getOrderHistory(String orderId) async {
+  Future<List<Map<String, dynamic>>> getOrderHistory(
+    String orderId, {
+    String? collection,
+  }) async {
     final Map<String, Map<String, dynamic>> byId = {};
+    final candidateParents = <String>{
+      if (collection != null && collection.trim().isNotEmpty)
+        collection.trim()
+      else ...[invoicesCollection, ordersCollection],
+    };
     final candidateCollections = <String>{
       _historySubCollection,
       'history',
       'test',
     };
 
-    for (final subCol in candidateCollections) {
-      try {
-        final snap = await _firestore
-            .collection('orders')
-            .doc(orderId)
-            .collection(subCol)
-            .get();
-        for (final doc in snap.docs) {
-          final data = _normalizeDocData(doc.id, doc.data());
-          data['_subCollection'] = subCol;
-          byId['$subCol/${doc.id}'] = data;
+    for (final parentCol in candidateParents) {
+      for (final subCol in candidateCollections) {
+        try {
+          final snap = await _firestore
+              .collection(parentCol)
+              .doc(orderId)
+              .collection(subCol)
+              .get();
+          for (final doc in snap.docs) {
+            final data = _normalizeDocData(doc.id, doc.data());
+            data['_subCollection'] = subCol;
+            data['_parentCollection'] = parentCol;
+            byId['$parentCol/$subCol/${doc.id}'] = data;
+          }
+        } catch (e) {
+          print('🔥 Firestore GetOrderHistory ($parentCol/$subCol) Error: $e');
         }
-      } catch (e) {
-        print('🔥 Firestore GetOrderHistory ($subCol) Error: $e');
       }
     }
 
@@ -155,47 +178,104 @@ class FirestoreService {
   }
 
   Stream<List<OrderCapsule>> getOrdersStream() {
-    try {
-      return _firestore.collection('orders').snapshots().map((snapshot) {
-        return snapshot.docs.map((doc) {
-          final data = _normalizeDocData(doc.id, doc.data());
-          return OrderCapsule.fromJson(data);
-        }).toList();
-      });
-    } catch (e) {
-      print('🔥 Firestore Stream Error: $e');
-      return Stream.value([]);
-    }
+    return getOrderRecordsStream()
+        .map((records) => records.map((r) => r.capsule).toList());
   }
 
   Stream<List<OrderRecord>> getOrderRecordsStream() {
-    try {
-      return _firestore.collection('orders').snapshots().map((snapshot) {
-        return snapshot.docs.map((doc) {
-          final data = _normalizeDocData(doc.id, doc.data());
-          return OrderRecord(
-            id: doc.id,
-            capsule: OrderCapsule.fromJson(data),
-            raw: data,
-          );
-        }).toList();
-      });
-    } catch (e) {
-      print('🔥 Firestore Record Stream Error: $e');
-      return Stream.value([]);
+    late StreamController<List<OrderRecord>> controller;
+    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? ordersSub;
+    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? invoicesSub;
+
+    final Map<String, OrderRecord> ordersById = {};
+    final Map<String, OrderRecord> invoicesById = {};
+
+    void emitCombined() {
+      if (controller.isClosed) return;
+      final merged = <String, OrderRecord>{
+        ...ordersById,
+        ...invoicesById,
+      };
+      controller.add(merged.values.toList());
     }
+
+    controller = StreamController<List<OrderRecord>>(
+      onListen: () {
+        ordersSub = _firestore.collection(ordersCollection).snapshots().listen(
+          (snapshot) {
+            ordersById.clear();
+            for (final doc in snapshot.docs) {
+              final data = _normalizeDocData(doc.id, doc.data());
+              final capsule = OrderCapsule.fromJson(data);
+              ordersById[doc.id] = OrderRecord(
+                id: doc.id,
+                capsule: capsule,
+                raw: data,
+                collection: ordersCollection,
+              );
+            }
+            emitCombined();
+          },
+          onError: (Object error, StackTrace st) {
+            if (!controller.isClosed) {
+              controller.addError(error, st);
+            }
+          },
+        );
+
+        invoicesSub =
+            _firestore.collection(invoicesCollection).snapshots().listen(
+          (snapshot) {
+            invoicesById.clear();
+            for (final doc in snapshot.docs) {
+              final data = _normalizeDocData(doc.id, doc.data());
+              data['capsuleType'] = 'invoice';
+              final capsule = OrderCapsule.fromJson(data);
+              invoicesById[doc.id] = OrderRecord(
+                id: doc.id,
+                capsule: capsule,
+                raw: data,
+                collection: invoicesCollection,
+              );
+            }
+            emitCombined();
+          },
+          onError: (Object error) {
+            print('🔥 Firestore Invoices Stream Error: $error');
+          },
+        );
+      },
+      onCancel: () async {
+        await ordersSub?.cancel();
+        await invoicesSub?.cancel();
+      },
+    );
+
+    return controller.stream;
+  }
+
+  Future<({String collection, Map<String, dynamic> data})?>
+      _getDocumentWithCollection(String id) async {
+    for (final col in [invoicesCollection, ordersCollection]) {
+      try {
+        final doc = await _firestore.collection(col).doc(id).get();
+        if (doc.exists && doc.data() != null) {
+          final data = _normalizeDocData(doc.id, doc.data()!);
+          if (col == invoicesCollection) {
+            data['capsuleType'] = 'invoice';
+          }
+          return (collection: col, data: data);
+        }
+      } catch (e) {
+        print('🔥 Firestore GetOrder ($col) Error: $e');
+      }
+    }
+    return null;
   }
 
   Future<Map<String, dynamic>?> getOrderById(String id) async {
-    try {
-      final doc = await _firestore.collection('orders').doc(id).get();
-      if (doc.exists && doc.data() != null) {
-        return _normalizeDocData(doc.id, doc.data()!);
-      }
-    } catch (e) {
-      print('🔥 Firestore GetOrder Error: $e');
-    }
-    return null;
+    final res = await _getDocumentWithCollection(id);
+    return res?.data;
   }
 
   Future<OrderCapsule?> getOrderCapById(String id) async {
@@ -208,19 +288,21 @@ class FirestoreService {
   }
 
   Future<OrderRecord?> getOrderRecordById(String id) async {
-    final raw = await getOrderById(id);
-    if (raw == null) return null;
+    final res = await _getDocumentWithCollection(id);
+    if (res == null) return null;
+    final raw = res.data;
     return OrderRecord(
       id: raw['id']?.toString() ?? id,
       capsule: OrderCapsule.fromJson(raw),
       raw: raw,
+      collection: res.collection,
     );
   }
 
   /// トラック予約カプセル（capsuleType != 'invoice'）を日付降順で取得する
   Future<List<OrderRecord>> getTruckOrders() async {
     try {
-      final snapshot = await _firestore.collection('orders').get();
+      final snapshot = await _firestore.collection(ordersCollection).get();
       final records = snapshot.docs
           .map((doc) {
             final data = _normalizeDocData(doc.id, doc.data());
@@ -228,6 +310,7 @@ class FirestoreService {
               id: doc.id,
               capsule: OrderCapsule.fromJson(data),
               raw: data,
+              collection: ordersCollection,
             );
           })
           .where((record) => record.capsule.isTruckReservation)
@@ -331,7 +414,7 @@ class FirestoreService {
     return candidates;
   }
 
-  /// 請求書・領収書カプセルを保存（または更新）し、親トラック予約がある場合は双方向に連携する
+  /// 請求書・領収書カプセルを `invoices` コレクションへ保存（または更新）し、親トラック予約がある場合は双方向に連携する
   Future<String> saveInvoiceAndLinkToOrder({
     String? existingOrderId,
     required InvoiceCapsule invoice,
@@ -340,12 +423,14 @@ class FirestoreService {
     String previousParentOrderId = '',
     String? invoiceImageBase64,
     String? imageUrl,
+    String? pdfUrl,
     String? memo,
+    String invoiceCategory = 'related',
   }) async {
     final isNew = existingOrderId == null || existingOrderId.trim().isEmpty;
     final docRef = isNew
-        ? _firestore.collection('orders').doc()
-        : _firestore.collection('orders').doc(existingOrderId.trim());
+        ? _firestore.collection(invoicesCollection).doc()
+        : _firestore.collection(invoicesCollection).doc(existingOrderId.trim());
     final docId = docRef.id;
     final effectiveParentId = (parentOrderId ?? '').trim();
     final trimmedPrevParent = previousParentOrderId.trim();
@@ -353,12 +438,22 @@ class FirestoreService {
     final isPaid = order.state == State.paid;
     final effectiveDate =
         order.date.isNotEmpty ? order.date : invoice.invoiceDate;
+    final normalizedCategory =
+        invoiceCategory.trim() == 'rentacar' ? 'rentacar' : 'related';
 
     bool shouldResetLineSent = isNew;
-    if (!isNew && isPaid) {
+    bool legacyCopyInOrdersExists = false;
+    if (!isNew) {
       final existingSnap = await docRef.get();
-      final prevState = existingSnap.data()?['state']?.toString();
-      if (prevState != State.paid.name) {
+      String? prevState = existingSnap.data()?['state']?.toString();
+      final legacyOrdersRef =
+          _firestore.collection(ordersCollection).doc(docId);
+      final legacySnap = await legacyOrdersRef.get();
+      if (legacySnap.exists) {
+        legacyCopyInOrdersExists = true;
+        prevState ??= legacySnap.data()?['state']?.toString();
+      }
+      if (isPaid && prevState != State.paid.name) {
         shouldResetLineSent = true;
       }
     }
@@ -373,10 +468,12 @@ class FirestoreService {
       'price':
           order.price.isNotEmpty ? order.price : invoice.totalAmount.toString(),
       'objectName': order.objectName,
-      'lastUpdated': (order.lastUpdated ?? DateTime.now()).toUtc().toIso8601String(),
+      'lastUpdated':
+          (order.lastUpdated ?? DateTime.now()).toUtc().toIso8601String(),
       'reserver': order.reserver,
       'parentOrderId': effectiveParentId,
       'capsuleType': 'invoice',
+      'invoiceCategory': normalizedCategory,
       'clientName': invoice.clientName,
       'myCompany': invoice.myCompany,
       'invoiceDate': invoice.invoiceDate,
@@ -394,8 +491,9 @@ class FirestoreService {
       if (invoiceImageBase64 != null && invoiceImageBase64.isNotEmpty)
         'invoiceImageBase64': invoiceImageBase64,
       if (imageUrl != null && imageUrl.isNotEmpty) 'imageUrl': imageUrl,
+      if (pdfUrl != null && pdfUrl.isNotEmpty) 'pdfUrl': pdfUrl,
       if (memo != null && memo.trim().isNotEmpty) 'memo': memo.trim(),
-      // トラックカプセルの領収書スキーマに準拠させる
+      // 領収書スキーマフィールドも同期
       if (isPaid) ...{
         if (effectiveDate.isNotEmpty) 'receiptDate': effectiveDate,
         'receiptAmount': invoice.totalAmount,
@@ -410,24 +508,36 @@ class FirestoreService {
     final batch = _firestore.batch();
     batch.set(docRef, data, SetOptions(merge: true));
 
+    if (legacyCopyInOrdersExists) {
+      batch.delete(_firestore.collection(ordersCollection).doc(docId));
+    }
+
     if (!isNew &&
         trimmedPrevParent.isNotEmpty &&
         trimmedPrevParent != effectiveParentId) {
-      final prevRef = _firestore.collection('orders').doc(trimmedPrevParent);
+      final prevRef =
+          _firestore.collection(ordersCollection).doc(trimmedPrevParent);
       final prevSnap = await prevRef.get();
       if (prevSnap.exists) {
-        batch.update(prevRef, {
+        final prevUpdate = <String, dynamic>{
           'relatedInvoiceIds': FieldValue.arrayRemove([docId]),
-        });
+        };
+        if (prevSnap.data()?['rentacarInvoiceId']?.toString() == docId) {
+          prevUpdate['rentacarInvoiceId'] = FieldValue.delete();
+        }
+        batch.update(prevRef, prevUpdate);
       }
     }
 
     if (effectiveParentId.isNotEmpty) {
-      final parentRef = _firestore.collection('orders').doc(effectiveParentId);
+      final parentRef =
+          _firestore.collection(ordersCollection).doc(effectiveParentId);
       batch.set(
         parentRef,
         {
           'relatedInvoiceIds': FieldValue.arrayUnion([docId]),
+          if (normalizedCategory == 'rentacar') 'rentacarInvoiceId': docId,
+          'lastUpdated': nowIso,
         },
         SetOptions(merge: true),
       );
@@ -438,6 +548,7 @@ class FirestoreService {
       docId,
       data,
       action: isNew ? '領収書・請求書を登録' : '領収書・請求書を更新',
+      collection: invoicesCollection,
     );
     return docId;
   }
@@ -450,35 +561,51 @@ class FirestoreService {
   }) async {
     final trimmedNew = newParentOrderId.trim();
     final trimmedPrev = previousParentOrderId.trim();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    final existingInv = await _getDocumentWithCollection(invoiceId);
+    final invCollection = existingInv?.collection ?? invoicesCollection;
+    final invRaw = existingInv?.data ?? const <String, dynamic>{};
+    final isRentacar =
+        (invRaw['invoiceCategory']?.toString().trim() == 'rentacar') ||
+            (invRaw['myCompany']?.toString() ?? '').contains('ニッポンレンタカー') ||
+            (invRaw['myCompany']?.toString() ?? '').contains('レンタカー');
 
     final batch = _firestore.batch();
 
     if (trimmedPrev.isNotEmpty && trimmedPrev != trimmedNew) {
-      final prevRef = _firestore.collection('orders').doc(trimmedPrev);
+      final prevRef = _firestore.collection(ordersCollection).doc(trimmedPrev);
       final prevSnap = await prevRef.get();
       if (prevSnap.exists) {
-        batch.update(prevRef, {
+        final prevUpdate = <String, dynamic>{
           'relatedInvoiceIds': FieldValue.arrayRemove([invoiceId]),
-        });
+        };
+        if (prevSnap.data()?['rentacarInvoiceId']?.toString() == invoiceId) {
+          prevUpdate['rentacarInvoiceId'] = FieldValue.delete();
+        }
+        batch.update(prevRef, prevUpdate);
       }
     }
 
-    final invoiceRef = _firestore.collection('orders').doc(invoiceId);
+    final invoiceRef = _firestore.collection(invCollection).doc(invoiceId);
     batch.set(
       invoiceRef,
       {
         'parentOrderId': trimmedNew,
         'relatedOrderId': trimmedNew,
+        'lastUpdated': nowIso,
       },
       SetOptions(merge: true),
     );
 
     if (trimmedNew.isNotEmpty) {
-      final newRef = _firestore.collection('orders').doc(trimmedNew);
+      final newRef = _firestore.collection(ordersCollection).doc(trimmedNew);
       batch.set(
         newRef,
         {
           'relatedInvoiceIds': FieldValue.arrayUnion([invoiceId]),
+          if (isRentacar) 'rentacarInvoiceId': invoiceId,
+          'lastUpdated': nowIso,
         },
         SetOptions(merge: true),
       );
@@ -492,32 +619,39 @@ class FirestoreService {
         'relatedOrderId': trimmedNew,
       },
       action: trimmedNew.isEmpty ? 'トラック予約との連携を解除' : 'トラック予約と連携',
+      collection: invCollection,
     );
   }
 
-  /// トラック予約に紐づくすべての請求書カプセルを取得する（relatedInvoiceIds と parentOrderId クエリを統合）
+  /// トラック予約に紐づくすべての請求書カプセルを取得する（invoices と orders 双方の parentOrderId / relatedInvoiceIds を統合）
   Future<List<OrderRecord>> getRelatedInvoicesForOrder(
     String truckOrderId,
     List<String> relatedInvoiceIds,
   ) async {
     final Map<String, OrderRecord> byId = {};
 
-    try {
-      final querySnap = await _firestore
-          .collection('orders')
-          .where('parentOrderId', isEqualTo: truckOrderId)
-          .get();
-      for (final doc in querySnap.docs) {
-        if (doc.id == truckOrderId) continue;
-        final data = _normalizeDocData(doc.id, doc.data());
-        byId[doc.id] = OrderRecord(
-          id: doc.id,
-          capsule: OrderCapsule.fromJson(data),
-          raw: data,
-        );
+    for (final col in [ordersCollection, invoicesCollection]) {
+      try {
+        final querySnap = await _firestore
+            .collection(col)
+            .where('parentOrderId', isEqualTo: truckOrderId)
+            .get();
+        for (final doc in querySnap.docs) {
+          if (doc.id == truckOrderId) continue;
+          final data = _normalizeDocData(doc.id, doc.data());
+          if (col == invoicesCollection) {
+            data['capsuleType'] = 'invoice';
+          }
+          byId[doc.id] = OrderRecord(
+            id: doc.id,
+            capsule: OrderCapsule.fromJson(data),
+            raw: data,
+            collection: col,
+          );
+        }
+      } catch (e) {
+        print('🔥 Firestore Query Related Invoices ($col) Error: $e');
       }
-    } catch (e) {
-      print('🔥 Firestore Query Related Invoices Error: $e');
     }
 
     for (final invoiceId in relatedInvoiceIds) {
@@ -544,8 +678,8 @@ class FirestoreService {
     return results;
   }
 
-  /// トラック予約カプセルに領収書情報（URL・画像・金額・支払済み状態）を紐づけて更新する
-  Future<void> attachReceiptToTruckOrder({
+  /// トラック予約カプセルに紐づくレンタカー領収書を `invoices` コレクションへ保存・更新する
+  Future<String> attachReceiptToTruckOrder({
     required String truckOrderId,
     required String receiptDate,
     required int amount,
@@ -555,31 +689,80 @@ class FirestoreService {
     bool markAsPaid = true,
     bool updatePrice = true,
   }) async {
-    final updateData = <String, dynamic>{
-      'receiptDate': receiptDate,
-      'receiptAmount': amount,
+    final truckRecord = await getOrderRecordById(truckOrderId);
+    final linked = await getRelatedInvoicesForOrder(
+      truckOrderId,
+      truckRecord?.capsule.relatedInvoiceIds ?? const [],
+    );
+    final existingRentacar = linked.where((inv) {
+      final cat = inv.raw['invoiceCategory']?.toString().trim() ?? '';
+      final company = inv.raw['myCompany']?.toString() ?? '';
+      return cat == 'rentacar' ||
+          company.contains('ニッポンレンタカー') ||
+          company.contains('レンタカー');
+    }).firstOrNull;
+
+    final targetState = markAsPaid ? State.paid : State.unpaid;
+    final effectiveIssuer =
+        issuer.trim().isNotEmpty ? issuer.trim() : 'ニッポンレンタカー';
+    final effectiveDate = receiptDate.trim().isNotEmpty
+        ? receiptDate.trim()
+        : (truckRecord?.capsule.date ?? '');
+    final objectName = (truckRecord?.capsule.objectName.trim().isNotEmpty == true)
+        ? truckRecord!.capsule.objectName.trim()
+        : '$effectiveIssuer 領収書';
+
+    final invoice = InvoiceCapsule(
+      myCompany: effectiveIssuer,
+      invoiceDate: effectiveDate,
+      totalAmount: amount,
+      invoiceImgPath: receiptUrl ?? '',
+      relatedOrderId: truckOrderId,
+    );
+    final order = OrderCapsule(
+      id: existingRentacar?.id ?? '',
+      state: targetState,
+      percentage: '${(targetState.index / (State.values.length - 1) * 100).toInt()}%',
+      date: effectiveDate,
+      price: (updatePrice && amount > 0)
+          ? amount.toString()
+          : (existingRentacar?.capsule.price ?? amount.toString()),
+      objectName: objectName,
+      lastUpdated: DateTime.now(),
+      reserver: truckRecord?.capsule.reserver ?? '',
+      parentOrderId: truckOrderId,
+      capsuleType: 'invoice',
+    );
+
+    final invId = await saveInvoiceAndLinkToOrder(
+      existingOrderId: existingRentacar?.id,
+      invoice: invoice,
+      order: order,
+      parentOrderId: truckOrderId,
+      previousParentOrderId: existingRentacar?.capsule.parentOrderId ?? '',
+      invoiceImageBase64: receiptImageBase64,
+      imageUrl: receiptUrl,
+      invoiceCategory: 'rentacar',
+    );
+
+    // 親トラック予約上の古い埋め込み領収書フィールドを除去し、状態を同期
+    final truckRef = _firestore.collection(ordersCollection).doc(truckOrderId);
+    final truckUpdate = <String, dynamic>{
       'lastUpdated': DateTime.now().toUtc().toIso8601String(),
-      if (issuer.isNotEmpty) 'receiptIssuer': issuer,
-      if (receiptUrl != null && receiptUrl.isNotEmpty) 'receiptUrl': receiptUrl,
-      if (receiptImageBase64 != null && receiptImageBase64.isNotEmpty)
-        'receiptImageBase64': receiptImageBase64,
-      if (updatePrice && amount > 0) 'price': amount.toString(),
+      'receiptDate': FieldValue.delete(),
+      'receiptAmount': FieldValue.delete(),
+      'receiptIssuer': FieldValue.delete(),
+      'receiptUrl': FieldValue.delete(),
+      'receiptImageBase64': FieldValue.delete(),
+      'imageUrl': FieldValue.delete(),
+      'pdfUrl': FieldValue.delete(),
       if (markAsPaid) ...{
         'state': State.paid.name,
         'percentage': '100%',
-        'isLineSent': false,
       },
     };
-
-    await _firestore
-        .collection('orders')
-        .doc(truckOrderId)
-        .set(updateData, SetOptions(merge: true));
-    await _recordOrderHistory(
-      truckOrderId,
-      updateData,
-      action: '領収書を登録',
-    );
+    await truckRef.set(truckUpdate, SetOptions(merge: true));
+    return invId;
   }
 
   /// 手動で新しいトラック予約カプセルを作成し、そのドキュメント ID を返す
@@ -594,7 +777,7 @@ class FirestoreService {
     String departureDate = '',
     String returnDate = '',
   }) async {
-    final newDocRef = _firestore.collection('orders').doc();
+    final newDocRef = _firestore.collection(ordersCollection).doc();
     final newId = newDocRef.id;
     final nowIso = DateTime.now().toUtc().toIso8601String();
     final percentage = state == State.unknown
@@ -629,9 +812,10 @@ class FirestoreService {
     return newId;
   }
 
-  /// トラック予約カプセルを新規作成または更新し、ドキュメント ID を返す
+  /// トラック予約カプセルを `orders` に新規作成・更新し、請求・領収書情報がある場合は `invoices` へ保存して連携する
   Future<String> upsertTruckOrder({
     String? existingOrderId,
+    String? existingRentacarInvoiceId,
     required String objectName,
     required String date,
     required State state,
@@ -650,29 +834,57 @@ class FirestoreService {
   }) async {
     final isNew = existingOrderId == null || existingOrderId.trim().isEmpty;
     final docRef = isNew
-        ? _firestore.collection('orders').doc()
-        : _firestore.collection('orders').doc(existingOrderId.trim());
+        ? _firestore.collection(ordersCollection).doc()
+        : _firestore.collection(ordersCollection).doc(existingOrderId.trim());
     final docId = docRef.id;
     final nowIso = DateTime.now().toUtc().toIso8601String();
     final percentage = state == State.unknown
         ? '0%'
         : '${(state.index / (State.values.length - 1) * 100).toInt()}%';
 
+    final parsedPriceAmount = _parsePositiveAmount(price);
+    final effectiveAmount = receiptAmount ?? parsedPriceAmount ?? 0;
+    final effectiveReceiptUrl =
+        (receiptUrl != null && receiptUrl.trim().isNotEmpty)
+            ? receiptUrl.trim()
+            : ((imageUrl != null && imageUrl.trim().isNotEmpty)
+                ? imageUrl.trim()
+                : null);
+
+    String? targetRentacarInvoiceId =
+        existingRentacarInvoiceId?.trim().isNotEmpty == true
+            ? existingRentacarInvoiceId!.trim()
+            : null;
     bool shouldResetLineSent = isNew;
-    if (!isNew && state == State.paid) {
+
+    if (!isNew) {
       final existingSnap = await docRef.get();
-      final prevState = existingSnap.data()?['state']?.toString();
-      if (prevState != State.paid.name) {
+      final existingData = existingSnap.data();
+      final prevState = existingData?['state']?.toString();
+      if (state == State.paid && prevState != State.paid.name) {
         shouldResetLineSent = true;
       }
+      targetRentacarInvoiceId ??=
+          existingData?['rentacarInvoiceId']?.toString().trim();
+      if (targetRentacarInvoiceId != null && targetRentacarInvoiceId.isEmpty) {
+        targetRentacarInvoiceId = null;
+      }
     }
+
+    final bool hasInvoicePayload = state == State.unpaid ||
+        state == State.paid ||
+        effectiveReceiptUrl != null ||
+        (receiptImageBase64 != null && receiptImageBase64.isNotEmpty) ||
+        targetRentacarInvoiceId != null;
 
     final data = <String, dynamic>{
       'id': docId,
       'state': state.name,
       'percentage': percentage,
       'date': date.trim(),
-      'price': price.trim().isNotEmpty ? price.trim() : '不明',
+      'price': hasInvoicePayload
+          ? '不明'
+          : (price.trim().isNotEmpty ? price.trim() : '不明'),
       'objectName': objectName.trim(),
       'lastUpdated': nowIso,
       'reserver': reserver.trim(),
@@ -685,20 +897,21 @@ class FirestoreService {
         'parentOrderId': '',
         'relatedInvoiceIds': <String>[],
       },
+      if (!isNew) ...{
+        'receiptDate': FieldValue.delete(),
+        'receiptAmount': FieldValue.delete(),
+        'receiptIssuer': FieldValue.delete(),
+        'receiptUrl': FieldValue.delete(),
+        'receiptImageBase64': FieldValue.delete(),
+        'imageUrl': FieldValue.delete(),
+        'pdfUrl': FieldValue.delete(),
+      },
       if (carType.trim().isNotEmpty) 'carType': carType.trim(),
       if (pickupLocation.trim().isNotEmpty)
         'pickupLocation': pickupLocation.trim(),
       if (departureDate.trim().isNotEmpty)
         'departureDate': departureDate.trim(),
       if (returnDate.trim().isNotEmpty) 'returnDate': returnDate.trim(),
-      if (receiptDate.trim().isNotEmpty) 'receiptDate': receiptDate.trim(),
-      if (receiptAmount != null) 'receiptAmount': receiptAmount,
-      if (receiptIssuer.trim().isNotEmpty)
-        'receiptIssuer': receiptIssuer.trim(),
-      if (receiptUrl != null && receiptUrl.isNotEmpty) 'receiptUrl': receiptUrl,
-      if (receiptImageBase64 != null && receiptImageBase64.isNotEmpty)
-        'receiptImageBase64': receiptImageBase64,
-      if (imageUrl != null && imageUrl.isNotEmpty) 'imageUrl': imageUrl,
     };
 
     await docRef.set(data, SetOptions(merge: true));
@@ -706,32 +919,102 @@ class FirestoreService {
       docId,
       data,
       action: isNew ? '予約を手動作成' : '予約を更新',
+      collection: ordersCollection,
     );
+
+    if (hasInvoicePayload) {
+      final invDate = receiptDate.trim().isNotEmpty
+          ? receiptDate.trim()
+          : date.trim();
+      final invCompany = receiptIssuer.trim().isNotEmpty
+          ? receiptIssuer.trim()
+          : 'ニッポンレンタカー';
+      final invState =
+          state == State.paid ? State.paid : State.unpaid;
+
+      final invoice = InvoiceCapsule(
+        myCompany: invCompany,
+        invoiceDate: invDate,
+        totalAmount: effectiveAmount,
+        invoiceImgPath: effectiveReceiptUrl ?? '',
+        relatedOrderId: docId,
+      );
+      final invoiceOrder = OrderCapsule(
+        id: targetRentacarInvoiceId ?? '',
+        state: invState,
+        percentage:
+            '${(invState.index / (State.values.length - 1) * 100).toInt()}%',
+        date: invDate,
+        price: effectiveAmount > 0 ? effectiveAmount.toString() : '不明',
+        objectName: objectName.trim().isNotEmpty
+            ? objectName.trim()
+            : '$invCompany 領収書',
+        lastUpdated: DateTime.now(),
+        reserver: reserver.trim(),
+        parentOrderId: docId,
+        capsuleType: 'invoice',
+      );
+
+      await saveInvoiceAndLinkToOrder(
+        existingOrderId: targetRentacarInvoiceId,
+        invoice: invoice,
+        order: invoiceOrder,
+        parentOrderId: docId,
+        previousParentOrderId: docId,
+        invoiceImageBase64: receiptImageBase64,
+        imageUrl: effectiveReceiptUrl,
+        invoiceCategory: 'rentacar',
+      );
+    }
+
     return docId;
   }
 
-  /// トラック予約に紐づいた領収書情報のみを削除する（予約自体は残す）
-  Future<void> clearTruckReceipt(String truckOrderId) async {
+  /// トラック予約に紐づいた領収書情報のみを削除する（予約自体は残し、invoices と legacy フィールドを清掃）
+  Future<void> clearTruckReceipt(
+    String truckOrderId, {
+    String? rentacarInvoiceId,
+  }) async {
     final nowIso = DateTime.now().toUtc().toIso8601String();
-    await _firestore.collection('orders').doc(truckOrderId).update({
+    await _firestore.collection(ordersCollection).doc(truckOrderId).update({
       'receiptDate': FieldValue.delete(),
       'receiptAmount': FieldValue.delete(),
       'receiptIssuer': FieldValue.delete(),
       'receiptUrl': FieldValue.delete(),
       'receiptImageBase64': FieldValue.delete(),
+      'imageUrl': FieldValue.delete(),
+      'pdfUrl': FieldValue.delete(),
       'lastUpdated': nowIso,
     });
     await _recordOrderHistory(
       truckOrderId,
       {'lastUpdated': nowIso},
       action: '領収書を削除',
+      collection: ordersCollection,
     );
+
+    if (rentacarInvoiceId != null && rentacarInvoiceId.trim().isNotEmpty) {
+      await clearInvoiceReceipt(rentacarInvoiceId.trim());
+    } else {
+      final related = await getRelatedInvoicesForOrder(truckOrderId, const []);
+      for (final inv in related) {
+        final cat = inv.raw['invoiceCategory']?.toString().trim() ?? '';
+        final company = inv.raw['myCompany']?.toString() ?? '';
+        if (cat == 'rentacar' ||
+            company.contains('ニッポンレンタカー') ||
+            company.contains('レンタカー')) {
+          await clearInvoiceReceipt(inv.id);
+        }
+      }
+    }
   }
 
   /// 請求書・領収書カプセルに紐づいた領収書画像・証憑情報のみを削除する（カプセル自体は残す）
   Future<void> clearInvoiceReceipt(String invoiceId) async {
     final nowIso = DateTime.now().toUtc().toIso8601String();
-    await _firestore.collection('orders').doc(invoiceId).update({
+    final existing = await _getDocumentWithCollection(invoiceId);
+    final targetCol = existing?.collection ?? invoicesCollection;
+    await _firestore.collection(targetCol).doc(invoiceId).update({
       'receiptDate': FieldValue.delete(),
       'receiptAmount': FieldValue.delete(),
       'receiptIssuer': FieldValue.delete(),
@@ -746,6 +1029,7 @@ class FirestoreService {
       invoiceId,
       {'lastUpdated': nowIso},
       action: '領収書・証憑を削除',
+      collection: targetCol,
     );
   }
 
@@ -764,10 +1048,11 @@ class FirestoreService {
         hasAmount;
   }
 
-  /// 別のトラック予約に紐づいてしまった領収書情報を、指定したトラック予約へ移動（手動連携）する
+  /// 別のトラック予約に紐づいてしまった領収書（invoices または legacy 埋め込み）を、指定したトラック予約へ移動する
   Future<void> moveTruckReceipt({
     required String fromOrderId,
     required String toOrderId,
+    String? invoiceId,
     bool markTargetAsPaid = true,
     bool updateTargetPrice = true,
   }) async {
@@ -775,8 +1060,43 @@ class FirestoreService {
     final targetId = toOrderId.trim();
     if (sourceId.isEmpty || targetId.isEmpty || sourceId == targetId) return;
 
-    final sourceRef = _firestore.collection('orders').doc(sourceId);
-    final targetRef = _firestore.collection('orders').doc(targetId);
+    // 1. invoices コレクション上のレンタカー領収書が指定/紐付けされている場合は親リンクを付け替える
+    String? targetInvoiceId =
+        invoiceId?.trim().isNotEmpty == true ? invoiceId!.trim() : null;
+    if (targetInvoiceId == null) {
+      final related = await getRelatedInvoicesForOrder(sourceId, const []);
+      final rentacarInv = related.where((inv) {
+        final cat = inv.raw['invoiceCategory']?.toString().trim() ?? '';
+        final company = inv.raw['myCompany']?.toString() ?? '';
+        return cat == 'rentacar' ||
+            company.contains('ニッポンレンタカー') ||
+            company.contains('レンタカー');
+      }).firstOrNull;
+      targetInvoiceId = rentacarInv?.id;
+    }
+
+    if (targetInvoiceId != null && targetInvoiceId.isNotEmpty) {
+      await linkInvoiceToTruckOrder(
+        invoiceId: targetInvoiceId,
+        newParentOrderId: targetId,
+        previousParentOrderId: sourceId,
+      );
+      if (markTargetAsPaid) {
+        await _firestore.collection(ordersCollection).doc(targetId).set(
+          {
+            'state': State.paid.name,
+            'percentage': '100%',
+            'lastUpdated': DateTime.now().toUtc().toIso8601String(),
+          },
+          SetOptions(merge: true),
+        );
+      }
+      return;
+    }
+
+    // 2. 旧スキーマで orders に埋め込まれていた領収書データを invoices へ移行しつつ targetId へ連携
+    final sourceRef = _firestore.collection(ordersCollection).doc(sourceId);
+    final targetRef = _firestore.collection(ordersCollection).doc(targetId);
 
     final sourceSnap = await sourceRef.get();
     if (!sourceSnap.exists || sourceSnap.data() == null) {
@@ -809,27 +1129,48 @@ class FirestoreService {
           int.tryParse(rawAmount.toString().replaceAll(RegExp(r'[^0-9]'), ''));
     }
 
-    final nowIso = DateTime.now().toUtc().toIso8601String();
-    final targetUpdate = <String, dynamic>{
-      'lastUpdated': nowIso,
-      if (receiptDate.isNotEmpty) 'receiptDate': receiptDate,
-      if (parsedAmount != null) 'receiptAmount': parsedAmount,
-      if (receiptIssuer.isNotEmpty) 'receiptIssuer': receiptIssuer,
-      if (receiptUrl.isNotEmpty) 'receiptUrl': receiptUrl,
-      if (receiptImageBase64.isNotEmpty)
-        'receiptImageBase64': receiptImageBase64,
-      if (updateTargetPrice && parsedAmount != null && parsedAmount > 0)
-        'price': parsedAmount.toString(),
-      if (markTargetAsPaid) ...{
-        'state': State.paid.name,
-        'percentage': '100%',
-        'isLineSent': false,
-      },
-    };
+    final targetData = targetSnap.data()!;
+    final targetState = markTargetAsPaid ? State.paid : State.unpaid;
+    final effectiveDate = receiptDate.isNotEmpty
+        ? receiptDate
+        : (targetData['date']?.toString().trim() ?? '');
+    final effectiveIssuer =
+        receiptIssuer.isNotEmpty ? receiptIssuer : 'ニッポンレンタカー';
+    final targetObjName = targetData['objectName']?.toString().trim() ?? '';
 
-    final batch = _firestore.batch();
-    batch.set(targetRef, targetUpdate, SetOptions(merge: true));
-    batch.update(sourceRef, {
+    await saveInvoiceAndLinkToOrder(
+      invoice: InvoiceCapsule(
+        myCompany: effectiveIssuer,
+        invoiceDate: effectiveDate,
+        totalAmount: parsedAmount ?? 0,
+        invoiceImgPath: receiptUrl,
+        relatedOrderId: targetId,
+      ),
+      order: OrderCapsule(
+        state: targetState,
+        percentage:
+            '${(targetState.index / (State.values.length - 1) * 100).toInt()}%',
+        date: effectiveDate,
+        price: (updateTargetPrice && parsedAmount != null && parsedAmount > 0)
+            ? parsedAmount.toString()
+            : '不明',
+        objectName: targetObjName.isNotEmpty
+            ? targetObjName
+            : '$effectiveIssuer 領収書',
+        lastUpdated: DateTime.now(),
+        reserver: targetData['reserver']?.toString().trim() ?? '',
+        parentOrderId: targetId,
+        capsuleType: 'invoice',
+      ),
+      parentOrderId: targetId,
+      invoiceImageBase64:
+          receiptImageBase64.isNotEmpty ? receiptImageBase64 : null,
+      imageUrl: receiptUrl.isNotEmpty ? receiptUrl : null,
+      invoiceCategory: 'rentacar',
+    );
+
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    await sourceRef.update({
       'receiptDate': FieldValue.delete(),
       'receiptAmount': FieldValue.delete(),
       'receiptIssuer': FieldValue.delete(),
@@ -837,18 +1178,6 @@ class FirestoreService {
       'receiptImageBase64': FieldValue.delete(),
       'lastUpdated': nowIso,
     });
-    await batch.commit();
-
-    await _recordOrderHistory(
-      targetId,
-      {...targetUpdate, 'movedFromOrderId': sourceId},
-      action: '別予約から領収書を連携',
-    );
-    await _recordOrderHistory(
-      sourceId,
-      {'movedToOrderId': targetId, 'lastUpdated': nowIso},
-      action: '別予約へ領収書を移動',
-    );
   }
 
   /// トラック予約または請求書カプセルを削除し、相互参照もクリーンアップする
@@ -863,65 +1192,108 @@ class FirestoreService {
     if (isInvoice) {
       final trimmedParent = parentOrderId.trim();
       if (trimmedParent.isNotEmpty) {
-        final parentRef = _firestore.collection('orders').doc(trimmedParent);
+        final parentRef =
+            _firestore.collection(ordersCollection).doc(trimmedParent);
         final parentSnap = await parentRef.get();
         if (parentSnap.exists) {
-          batch.update(parentRef, {
+          final parentUpdate = <String, dynamic>{
             'relatedInvoiceIds': FieldValue.arrayRemove([orderId]),
-          });
+          };
+          if (parentSnap.data()?['rentacarInvoiceId']?.toString() == orderId) {
+            parentUpdate['rentacarInvoiceId'] = FieldValue.delete();
+          }
+          batch.update(parentRef, parentUpdate);
         }
+      }
+      final invRef = _firestore.collection(invoicesCollection).doc(orderId);
+      final invSnap = await invRef.get();
+      if (invSnap.exists) {
+        batch.delete(invRef);
+      }
+      final legacyOrdersRef =
+          _firestore.collection(ordersCollection).doc(orderId);
+      final legacySnap = await legacyOrdersRef.get();
+      if (legacySnap.exists) {
+        batch.delete(legacyOrdersRef);
       }
     } else {
-      final Set<String> invoiceIdsToUnlink = Set.of(
-        relatedInvoiceIds.where((id) => id.isNotEmpty && id != orderId),
-      );
-      try {
-        final querySnap = await _firestore
-            .collection('orders')
-            .where('parentOrderId', isEqualTo: orderId)
-            .get();
-        for (final doc in querySnap.docs) {
-          if (doc.id != orderId) {
-            invoiceIdsToUnlink.add(doc.id);
+      final Map<String, String> invoiceCollectionsById = {};
+      for (final id in relatedInvoiceIds) {
+        if (id.isNotEmpty && id != orderId) {
+          final existing = await _getDocumentWithCollection(id);
+          if (existing != null) {
+            invoiceCollectionsById[id] = existing.collection;
           }
         }
-      } catch (e) {
-        print('🔥 Firestore Query Unlink Error: $e');
       }
 
-      for (final invId in invoiceIdsToUnlink) {
-        final invRef = _firestore.collection('orders').doc(invId);
-        final invSnap = await invRef.get();
-        if (invSnap.exists) {
-          batch.set(
-            invRef,
-            {
-              'parentOrderId': '',
-              'relatedOrderId': '',
-            },
-            SetOptions(merge: true),
-          );
+      for (final col in [invoicesCollection, ordersCollection]) {
+        try {
+          final querySnap = await _firestore
+              .collection(col)
+              .where('parentOrderId', isEqualTo: orderId)
+              .get();
+          for (final doc in querySnap.docs) {
+            if (doc.id != orderId) {
+              invoiceCollectionsById[doc.id] = col;
+            }
+          }
+        } catch (e) {
+          print('🔥 Firestore Query Unlink ($col) Error: $e');
         }
       }
+
+      for (final entry in invoiceCollectionsById.entries) {
+        final invRef =
+            _firestore.collection(entry.value).doc(entry.key);
+        batch.set(
+          invRef,
+          {
+            'parentOrderId': '',
+            'relatedOrderId': '',
+          },
+          SetOptions(merge: true),
+        );
+      }
+
+      batch.delete(_firestore.collection(ordersCollection).doc(orderId));
     }
 
-    batch.delete(_firestore.collection('orders').doc(orderId));
     await batch.commit();
   }
 
-  /// 通帳照合用に全 OrderRecord を取得する（未払いを優先、日付降順）
+  /// 通帳照合用に全 OrderRecord（orders + invoices）を取得する（未払いを優先、日付降順）
   Future<List<OrderRecord>> getAllOrdersForMatching() async {
     try {
-      final snapshot = await _firestore.collection('orders').get();
-      final records = snapshot.docs.map((doc) {
+      final results = await Future.wait([
+        _firestore.collection(ordersCollection).get(),
+        _firestore.collection(invoicesCollection).get(),
+      ]);
+      final ordersSnap = results[0];
+      final invoicesSnap = results[1];
+
+      final byId = <String, OrderRecord>{};
+      for (final doc in ordersSnap.docs) {
         final data = _normalizeDocData(doc.id, doc.data());
-        return OrderRecord(
+        byId[doc.id] = OrderRecord(
           id: doc.id,
           capsule: OrderCapsule.fromJson(data),
           raw: data,
+          collection: ordersCollection,
         );
-      }).toList();
+      }
+      for (final doc in invoicesSnap.docs) {
+        final data = _normalizeDocData(doc.id, doc.data());
+        data['capsuleType'] = 'invoice';
+        byId[doc.id] = OrderRecord(
+          id: doc.id,
+          capsule: OrderCapsule.fromJson(data),
+          raw: data,
+          collection: invoicesCollection,
+        );
+      }
 
+      final records = byId.values.toList();
       records.sort((a, b) {
         final aUnpaid = a.capsule.state == State.unpaid ? 0 : 1;
         final bUnpaid = b.capsule.state == State.unpaid ? 0 : 1;
@@ -999,7 +1371,7 @@ class FirestoreService {
 
     final batch = _firestore.batch();
 
-    final orderRef = _firestore.collection('orders').doc(order.id);
+    final orderRef = _firestore.collection(order.collection).doc(order.id);
     batch.set(
       orderRef,
       {
@@ -1018,15 +1390,25 @@ class FirestoreService {
     );
 
     if (order.capsule.isInvoice && order.capsule.parentOrderId.isNotEmpty) {
-      final parentRef =
-          _firestore.collection('orders').doc(order.capsule.parentOrderId);
+      final parentRef = _firestore
+          .collection(ordersCollection)
+          .doc(order.capsule.parentOrderId);
       final parentSnap = await parentRef.get();
       if (parentSnap.exists) {
+        final cat = order.raw['invoiceCategory']?.toString().trim() ?? '';
+        final company = order.raw['myCompany']?.toString() ?? '';
+        final isRentacar = cat == 'rentacar' ||
+            company.contains('ニッポンレンタカー') ||
+            company.contains('レンタカー');
         batch.set(
           parentRef,
           {
             'lastPaidInvoiceId': order.id,
             'lastInvoicePaidAt': depositDate,
+            if (isRentacar) ...{
+              'state': State.paid.name,
+              'percentage': '100%',
+            },
             'lastUpdated': nowIso,
           },
           SetOptions(merge: true),
@@ -1036,6 +1418,7 @@ class FirestoreService {
 
     batch.set(matchedRef, {
       'orderId': order.id,
+      'orderCollection': order.collection,
       'orderObjectName': order.capsule.objectName,
       'orderDate': order.capsule.date,
       'orderPrice': order.capsule.price,
@@ -1064,6 +1447,7 @@ class FirestoreService {
         'matchedPaymentId': matchedDocId,
       },
       action: isManual ? '通帳照合（手動連携）' : '通帳照合（AI自動連携）',
+      collection: order.collection,
     );
   }
 
@@ -1414,20 +1798,22 @@ class FirestoreService {
       throw ArgumentError('マージ対象とマージ先の注文IDが不正です。');
     }
 
-    final targetRef = _firestore.collection('orders').doc(targetId);
-    final sourceRef = _firestore.collection('orders').doc(sourceId);
-
-    final targetSnap = await targetRef.get();
-    if (!targetSnap.exists || targetSnap.data() == null) {
+    final targetFound = await _getDocumentWithCollection(targetId);
+    if (targetFound == null) {
       throw Exception('統合先の注文が見つかりません ($targetId)');
     }
-    final sourceSnap = await sourceRef.get();
-    if (!sourceSnap.exists || sourceSnap.data() == null) {
+    final sourceFound = await _getDocumentWithCollection(sourceId);
+    if (sourceFound == null) {
       throw Exception('統合元の注文が見つかりません ($sourceId)');
     }
 
-    final targetData = _normalizeDocData(targetId, targetSnap.data()!);
-    final sourceData = _normalizeDocData(sourceId, sourceSnap.data()!);
+    final targetRef =
+        _firestore.collection(targetFound.collection).doc(targetId);
+    final sourceRef =
+        _firestore.collection(sourceFound.collection).doc(sourceId);
+
+    final targetData = targetFound.data;
+    final sourceData = sourceFound.data;
     final nowIso = DateTime.now().toUtc().toIso8601String();
 
     final mergedData = buildMergedOrderData(
@@ -1439,8 +1825,7 @@ class FirestoreService {
     );
 
     final Set<String> relatedIds = Set<String>.from(
-      (mergedData['relatedInvoiceIds'] as List?)
-              ?.map((e) => e.toString()) ??
+      (mergedData['relatedInvoiceIds'] as List?)?.map((e) => e.toString()) ??
           const <String>[],
     );
 
@@ -1452,37 +1837,45 @@ class FirestoreService {
     if (sourceParentId.isNotEmpty &&
         sourceParentId != targetId &&
         sourceParentId != sourceId) {
-      final oldParentRef = _firestore.collection('orders').doc(sourceParentId);
+      final oldParentRef =
+          _firestore.collection(ordersCollection).doc(sourceParentId);
       final oldParentSnap = await oldParentRef.get();
       if (oldParentSnap.exists) {
-        batch.update(oldParentRef, {
+        final parentUpdate = <String, dynamic>{
           'relatedInvoiceIds': FieldValue.arrayRemove([sourceId]),
           'lastUpdated': nowIso,
-        });
+        };
+        if (oldParentSnap.data()?['rentacarInvoiceId']?.toString() ==
+            sourceId) {
+          parentUpdate['rentacarInvoiceId'] = FieldValue.delete();
+        }
+        batch.update(oldParentRef, parentUpdate);
       }
     }
 
-    // 統合元を親として参照していた請求書カプセルを統合先へ付け替え
-    try {
-      final childInvoicesSnap = await _firestore
-          .collection('orders')
-          .where('parentOrderId', isEqualTo: sourceId)
-          .get();
-      for (final doc in childInvoicesSnap.docs) {
-        if (doc.id == targetId || doc.id == sourceId) continue;
-        relatedIds.add(doc.id);
-        batch.set(
-          doc.reference,
-          {
-            'parentOrderId': targetId,
-            'relatedOrderId': targetId,
-            'lastUpdated': nowIso,
-          },
-          SetOptions(merge: true),
-        );
+    // 統合元を親として参照していた請求書カプセルを統合先へ付け替え（invoices + orders 双方）
+    for (final col in [invoicesCollection, ordersCollection]) {
+      try {
+        final childInvoicesSnap = await _firestore
+            .collection(col)
+            .where('parentOrderId', isEqualTo: sourceId)
+            .get();
+        for (final doc in childInvoicesSnap.docs) {
+          if (doc.id == targetId || doc.id == sourceId) continue;
+          relatedIds.add(doc.id);
+          batch.set(
+            doc.reference,
+            {
+              'parentOrderId': targetId,
+              'relatedOrderId': targetId,
+              'lastUpdated': nowIso,
+            },
+            SetOptions(merge: true),
+          );
+        }
+      } catch (e) {
+        print('🔥 Firestore Merge Child Invoices ($col) Query Error: $e');
       }
-    } catch (e) {
-      print('🔥 Firestore Merge Child Invoices Query Error: $e');
     }
 
     // 統合元に紐づいていた入金照合レコードを統合先へ付け替え
@@ -1496,6 +1889,7 @@ class FirestoreService {
           doc.reference,
           {
             'orderId': targetId,
+            'orderCollection': targetFound.collection,
             'orderObjectName': mergedData['objectName']?.toString() ?? '',
             'lastUpdated': nowIso,
           },
@@ -1522,6 +1916,7 @@ class FirestoreService {
         'lastUpdated': nowIso,
       },
       action: '重複エントリをマージ',
+      collection: targetFound.collection,
     );
   }
 

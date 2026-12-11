@@ -5,6 +5,7 @@ import 'package:shared/capsules.dart' as model;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/firestore_service.dart';
+import '../utils/billing_utils.dart';
 
 class PaymentHistoryPage extends StatefulWidget {
   const PaymentHistoryPage({super.key});
@@ -48,7 +49,7 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
     if (!mounted) return;
 
     final allOrders = results[2] as List<OrderRecord>;
-    final unpaidOrders = allOrders
+    final unpaidOrders = deduplicateBilledRecords(allOrders)
         .where((o) => o.capsule.state == model.State.unpaid)
         .toList();
 
@@ -214,7 +215,7 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
   Widget build(BuildContext context) {
     final unpaidTotal = _unpaidOrders.fold<int>(
       0,
-      (sum, o) => sum + _parseAmount(o.capsule.price),
+      (sum, o) => sum + extractOrderAmount(o),
     );
     final matchedTotal = _matched.fold<int>(
       0,
@@ -323,7 +324,7 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
       itemCount: _unpaidOrders.length,
       itemBuilder: (context, index) {
         final rec = _unpaidOrders[index];
-        final amount = _parseAmount(rec.capsule.price);
+        final amount = extractOrderAmount(rec);
         final title = rec.capsule.objectName.isNotEmpty
             ? rec.capsule.objectName
             : rec.id;

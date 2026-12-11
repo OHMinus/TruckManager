@@ -3,6 +3,7 @@ import 'package:shared/capsules.dart';
 import 'package:test/test.dart';
 import 'package:truck_manager/drive_pdf_reconnect_workflow.dart';
 import 'package:truck_manager/services/gdrive_service.dart';
+import 'package:truck_manager/services/pdf_service.dart';
 
 class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
   final List<DrivePdfFile> drivePdfs;
@@ -10,6 +11,7 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
   final Map<String, List<String>> rentacarReservationsByDate;
   final Map<String, List<Map<String, dynamic>>> collections;
   final Map<String, InvoiceCapsule> extractedInvoicesByFileId;
+  final Map<String, MechanicalOcrResult> mechanicalOcrByFileId;
   final Map<String, ShiftCapsule> shiftsByDate;
   final Set<String> failingFileIds;
 
@@ -25,6 +27,7 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
     this.rentacarReservationsByDate = const {},
     required this.collections,
     this.extractedInvoicesByFileId = const {},
+    this.mechanicalOcrByFileId = const {},
     this.shiftsByDate = const {},
     this.failingFileIds = const {},
   });
@@ -76,8 +79,27 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
   @override
   Future<InvoiceCapsule> extractInvoiceCapsule(File pdfFile) async {
     final fileName = pdfFile.uri.pathSegments.last;
-    final fileId = fileName.replaceAll('.pdf', '');
+    final fileId = fileName.replaceAll('.pdf', '').replaceFirst('verify_', '');
     return extractedInvoicesByFileId[fileId] ?? InvoiceCapsule();
+  }
+
+  @override
+  Future<MechanicalOcrResult> extractInvoiceMechanical(File pdfFile) async {
+    final fileName = pdfFile.uri.pathSegments.last;
+    final fileId = fileName.replaceAll('.pdf', '').replaceFirst('verify_', '');
+    final override = mechanicalOcrByFileId[fileId];
+    if (override != null) return override;
+    final fallback = extractedInvoicesByFileId[fileId] ?? InvoiceCapsule();
+    return MechanicalOcrResult(
+      invoice: fallback,
+      method: fallback.totalAmount > 0 ? 'pdftotext' : 'none',
+      rawText: fallback.totalAmount > 0
+          ? 'お支払い総合計 ¥${fallback.totalAmount}'
+          : '',
+      matchedAmountLines: fallback.totalAmount > 0
+          ? ['お支払い総合計 ¥${fallback.totalAmount}']
+          : const [],
+    );
   }
 
   @override
@@ -107,11 +129,13 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
     required String collectionId,
     required String docId,
     required Map<String, dynamic> data,
+    List<String> fieldsToDelete = const [],
   }) async {
     savedWrites.add({
       'collectionId': collectionId,
       'docId': docId,
       'data': Map<String, dynamic>.from(data),
+      'fieldsToDelete': List<String>.from(fieldsToDelete),
     });
   }
 
@@ -387,13 +411,16 @@ void main() {
       final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
       final summary = await workflow.run(
         collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
         baseUrl: 'https://example.app',
         generateWatermarkImage: false,
+        verifyPdfPrices: false,
       );
 
       expect(summary.totalDrivePdfs, 4);
       expect(summary.alreadyLinkedCount, 2);
       expect(summary.orphanedCount, 2);
+      expect(summary.migratedToInvoicesCount, 2);
       expect(summary.reconnectedCount, 2);
       expect(summary.failedCount, 0);
 
@@ -402,27 +429,49 @@ void main() {
         containsAll(['orphan-match-existing', 'orphan-create-new']),
       );
 
-      expect(gateway.savedWrites.length, 2);
-
-      final firstWrite = gateway.savedWrites[0];
-      expect(firstWrite['docId'], 'ord-existing-no-pdf');
+      final migratedWrite = gateway.savedWrites
+          .firstWhere((w) => w['collectionId'] == 'invoices' && w['docId'] == 'ord-existing-no-pdf');
+      expect(migratedWrite['data']['capsuleType'], 'invoice');
       expect(
-        firstWrite['data']['pdfUrl'],
+        gateway.deletedDocs,
+        contains(equals({'collectionId': 'orders', 'docId': 'ord-existing-no-pdf'})),
+      );
+
+      final matchedWrite = gateway.savedWrites.lastWhere(
+          (w) => w['collectionId'] == 'invoices' && w['docId'] == 'ord-existing-no-pdf');
+      expect(
+        matchedWrite['data']['pdfUrl'],
         'https://drive.google.com/file/d/orphan-match-existing/view?usp=drivesdk',
       );
-      expect(firstWrite['data']['price'], '25000');
+      expect(matchedWrite['data']['price'], '25000');
 
-      final secondWrite = gateway.savedWrites[1];
-      expect(secondWrite['collectionId'], 'orders');
-      expect(secondWrite['docId'], 'truck-0520');
-      expect(secondWrite['data']['capsuleType'], 'truck');
-      expect(secondWrite['data']['date'], '2026-05-20');
-      expect(secondWrite['data']['price'], '48000');
-      expect(secondWrite['data']['objectName'], 'サンプル大学公演');
-      expect(secondWrite['data']['isLineSent'], isTrue);
+      final newInvoiceWrite = gateway.savedWrites.firstWhere(
+        (w) =>
+            w['collectionId'] == 'invoices' &&
+            w['data']['parentOrderId'] == 'truck-0520',
+      );
+      expect(newInvoiceWrite['data']['capsuleType'], 'invoice');
+      expect(newInvoiceWrite['data']['invoiceCategory'], 'rentacar');
+      expect(newInvoiceWrite['data']['date'], '2026-05-20');
+      expect(newInvoiceWrite['data']['price'], '48000');
+      expect(newInvoiceWrite['data']['totalAmount'], 48000);
+      expect(newInvoiceWrite['data']['objectName'], 'サンプル大学公演');
+      expect(newInvoiceWrite['data']['isLineSent'], isTrue);
       expect(
-        secondWrite['data']['pdfUrl'],
+        newInvoiceWrite['data']['pdfUrl'],
         'https://drive.google.com/file/d/orphan-create-new/view?usp=drivesdk',
+      );
+
+      final truckLinkWrite = gateway.savedWrites.firstWhere(
+        (w) => w['collectionId'] == 'orders' && w['docId'] == 'truck-0520',
+      );
+      expect(
+        truckLinkWrite['data']['relatedInvoiceIds'],
+        contains(newInvoiceWrite['docId']),
+      );
+      expect(
+        truckLinkWrite['data']['rentacarInvoiceId'],
+        newInvoiceWrite['docId'],
       );
     });
 
@@ -537,14 +586,23 @@ void main() {
       final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
       final summary = await workflow.run(
         collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
         generateWatermarkImage: false,
+        verifyPdfPrices: false,
       );
 
       expect(summary.reconnectedCount, 1);
-      expect(summary.results.single.action, ReconnectAction.reconnectedToExisting);
-      expect(summary.results.single.orderId, 'RES-77777');
-      expect(gateway.savedWrites.length, 1);
-      expect(gateway.savedWrites.single['docId'], 'RES-77777');
+      expect(summary.results.single.action, ReconnectAction.createdNewEntry);
+      final newInvId = summary.results.single.orderId!;
+      final invWrite = gateway.savedWrites.firstWhere(
+        (w) => w['collectionId'] == 'invoices' && w['docId'] == newInvId,
+      );
+      expect(invWrite['data']['parentOrderId'], 'RES-77777');
+      expect(invWrite['data']['invoiceCategory'], 'rentacar');
+      final truckWrite = gateway.savedWrites.firstWhere(
+        (w) => w['collectionId'] == 'orders' && w['docId'] == 'RES-77777',
+      );
+      expect(truckWrite['data']['rentacarInvoiceId'], newInvId);
     });
 
     test('uses bulk Gmail Rent-A-Car dictionary to link Invoice_2026/10/3.pdf to Z15608', () async {
@@ -593,16 +651,17 @@ void main() {
       final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
       final summary = await workflow.run(
         collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
         dryRun: true,
         generateWatermarkImage: false,
+        verifyPdfPrices: false,
       );
 
       expect(summary.orphanedCount, 1);
-      expect(summary.results.single.action, ReconnectAction.dryRunMatchedExisting);
-      expect(summary.results.single.orderId, 'Z15608');
+      expect(summary.results.single.action, ReconnectAction.dryRunWouldCreateNew);
     });
 
-    test('reconnecting existing order updates OrderCapsule fields via shift and invoice like truck_manager without re-notifying LINE', () async {
+    test('reconnects Drive PDF to invoices collection and links parent truck Z15608 in orders without re-notifying LINE', () async {
       final gateway = FakeDrivePdfReconnectGateway(
         drivePdfs: [
           DrivePdfFile(
@@ -658,34 +717,48 @@ void main() {
       final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
       final summary = await workflow.run(
         collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
         baseUrl: 'https://example.app',
         generateWatermarkImage: true,
         markAsLineSent: true,
+        verifyPdfPrices: true,
       );
 
       expect(summary.reconnectedCount, 1);
-      expect(summary.results.single.action, ReconnectAction.reconnectedToExisting);
-      expect(summary.results.single.orderId, 'Z15608');
+      expect(summary.results.single.action, ReconnectAction.createdNewEntry);
+      final invoiceId = summary.results.single.orderId!;
       expect(gateway.uploadImageCount, 0);
-      expect(gateway.savedWrites.length, 1);
+      expect(summary.priceCheckResults.length, 1);
+      expect(summary.priceCheckResults.single.action, PriceCheckAction.matched);
 
-      final saved = gateway.savedWrites.single;
-      expect(saved['docId'], 'Z15608');
-      expect(saved['data']['price'], '32000');
-      expect(saved['data']['state'], 'unpaid');
-      expect(saved['data']['percentage'], '75%');
-      expect(saved['data']['objectName'], '秋期定期演奏会');
-      expect(saved['data']['reserver'], '田中');
-      expect(saved['data']['isLineSent'], isTrue);
-      expect(saved['data']['url'], 'https://example.app/order/Z15608');
+      final invSaved = gateway.savedWrites.firstWhere(
+        (w) => w['collectionId'] == 'invoices' && w['docId'] == invoiceId,
+      );
+      expect(invSaved['data']['capsuleType'], 'invoice');
+      expect(invSaved['data']['invoiceCategory'], 'rentacar');
+      expect(invSaved['data']['parentOrderId'], 'Z15608');
+      expect(invSaved['data']['price'], '32000');
+      expect(invSaved['data']['totalAmount'], 32000);
+      expect(invSaved['data']['state'], 'unpaid');
+      expect(invSaved['data']['percentage'], '75%');
+      expect(invSaved['data']['objectName'], '秋期定期演奏会');
+      expect(invSaved['data']['reserver'], '田中');
+      expect(invSaved['data']['isLineSent'], isTrue);
+      expect(invSaved['data']['url'], 'https://example.app/order/$invoiceId');
       expect(
-        saved['data']['pdfUrl'],
+        invSaved['data']['pdfUrl'],
         'https://drive.google.com/file/d/pdf-1003/view?usp=drivesdk',
       );
       expect(
-        saved['data']['imageUrl'],
+        invSaved['data']['imageUrl'],
         'https://drive.google.com/file/d/jpg-1003/view?usp=drivesdk',
       );
+
+      final truckSaved = gateway.savedWrites.firstWhere(
+        (w) => w['collectionId'] == 'orders' && w['docId'] == 'Z15608',
+      );
+      expect(truckSaved['data']['relatedInvoiceIds'], contains(invoiceId));
+      expect(truckSaved['data']['rentacarInvoiceId'], invoiceId);
     });
 
     test('matches order when returnDate equals Invoice_yyyy/mm/dd.pdf filename date even if departure date differs', () async {
@@ -752,7 +825,7 @@ void main() {
       expect(html, contains('¥32000'));
     });
 
-    test('consolidates linked Rent-A-Car child invoice into parent truck capsule and deletes child', () async {
+    test('migrates legacy capsuleType=invoice from orders to invoices and deletes old orders doc', () async {
       final gateway = FakeDrivePdfReconnectGateway(
         drivePdfs: [
           DrivePdfFile(
@@ -792,22 +865,92 @@ void main() {
       final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
       final summary = await workflow.run(
         collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
         generateWatermarkImage: false,
+        verifyPdfPrices: false,
       );
 
-      expect(summary.consolidatedTruckCount, 1);
-      expect(gateway.savedWrites.length, 1);
-      expect(gateway.savedWrites.single['docId'], 'Z15608');
-      expect(gateway.savedWrites.single['data']['price'], '32000');
-      expect(gateway.savedWrites.single['data']['state'], 'unpaid');
-      expect(gateway.savedWrites.single['data']['relatedInvoiceIds'], isEmpty);
-      expect(
-        gateway.savedWrites.single['data']['pdfUrl'],
-        'https://drive.google.com/file/d/pdf-z15608/view',
+      expect(summary.migratedToInvoicesCount, 1);
+      expect(summary.migratedResults.single.action, MigrationAction.movedInvoiceFromOrders);
+      expect(summary.migratedResults.single.invoiceId, 'child-inv-1');
+      expect(summary.migratedResults.single.invoiceCategory, 'rentacar');
+
+      final invWrite = gateway.savedWrites.firstWhere(
+        (w) => w['collectionId'] == 'invoices' && w['docId'] == 'child-inv-1',
       );
+      expect(invWrite['data']['price'], '32000');
+      expect(invWrite['data']['state'], 'unpaid');
+      expect(invWrite['data']['invoiceCategory'], 'rentacar');
+      expect(invWrite['data']['parentOrderId'], 'Z15608');
       expect(gateway.deletedDocs, [
         {'collectionId': 'orders', 'docId': 'child-inv-1'},
       ]);
+      final truckWrite = gateway.savedWrites.firstWhere(
+        (w) => w['collectionId'] == 'orders' && w['docId'] == 'Z15608',
+      );
+      expect(truckWrite['data']['rentacarInvoiceId'], 'child-inv-1');
+    });
+
+    test('extracts embedded receipt fields from truck order in orders into invoices and cleans orders fields', () async {
+      final gateway = FakeDrivePdfReconnectGateway(
+        drivePdfs: [
+          DrivePdfFile(
+            id: 'pdf-embedded',
+            name: 'Invoice_2026/11/1.pdf',
+            webViewLink: 'https://drive.google.com/file/d/pdf-embedded/view',
+          ),
+        ],
+        collections: {
+          'orders': [
+            {
+              'id': 'T-9001',
+              'date': '2026-11-01',
+              'price': '42000',
+              'state': 'paid',
+              'capsuleType': 'truck',
+              'objectName': '文化祭搬入',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-embedded/view',
+              'imageUrl': 'https://drive.google.com/file/d/img-embedded/view',
+              'receiptAmount': 42000,
+            },
+          ],
+          'invoices': [],
+          'payment/matched/records': [],
+          'payment/unmatched/records': [],
+        },
+      );
+
+      final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
+      final summary = await workflow.run(
+        collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
+        generateWatermarkImage: false,
+        verifyPdfPrices: false,
+      );
+
+      expect(summary.migratedToInvoicesCount, 1);
+      expect(summary.migratedResults.single.action,
+          MigrationAction.extractedTruckReceiptToInvoices);
+      final newInvId = summary.migratedResults.single.invoiceId;
+
+      final invWrite = gateway.savedWrites.firstWhere(
+        (w) => w['collectionId'] == 'invoices' && w['docId'] == newInvId,
+      );
+      expect(invWrite['data']['capsuleType'], 'invoice');
+      expect(invWrite['data']['invoiceCategory'], 'rentacar');
+      expect(invWrite['data']['parentOrderId'], 'T-9001');
+      expect(invWrite['data']['totalAmount'], 42000);
+      expect(invWrite['data']['pdfUrl'],
+          'https://drive.google.com/file/d/pdf-embedded/view');
+
+      final truckCleanWrite = gateway.savedWrites.firstWhere(
+        (w) => w['collectionId'] == 'orders' && w['docId'] == 'T-9001',
+      );
+      expect(truckCleanWrite['data']['rentacarInvoiceId'], newInvId);
+      expect(
+        truckCleanWrite['fieldsToDelete'],
+        containsAll(['pdfUrl', 'imageUrl', 'receiptAmount']),
+      );
     });
 
     test('discards older duplicate PDFs with same date and content, keeping only the newest', () async {
@@ -848,38 +991,48 @@ void main() {
       final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
       final summary = await workflow.run(
         collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
         generateWatermarkImage: false,
+        verifyPdfPrices: false,
       );
 
       expect(summary.discardedDuplicatesCount, 1);
+      expect(summary.migratedToInvoicesCount, 1);
       expect(gateway.trashedDriveIds, ['pdf-old']);
-      expect(gateway.savedWrites.single['docId'], 'Z15608');
+      final newInvId = summary.migratedResults.single.invoiceId;
+      final relinkedWrite = gateway.savedWrites.lastWhere(
+        (w) => w['collectionId'] == 'invoices' && w['docId'] == newInvId,
+      );
       expect(
-        gateway.savedWrites.single['data']['pdfUrl'],
+        relinkedWrite['data']['pdfUrl'],
         'https://drive.google.com/file/d/pdf-new/view?usp=drivesdk',
       );
     });
 
-    test('validateOrderCapsules detects malformed capsules and renders them in HTML report', () {
-      final issues = DrivePdfReconnectWorkflow.validateOrderCapsules([
-        {
-          'id': 'broken-inv',
-          'capsuleType': 'invoice',
-          'parentOrderId': 'missing-parent',
-          'state': 'invalid_state',
-          'date': '',
-          'price': '0',
-          'objectName': '',
-        },
-        {
-          'id': 'valid-truck',
-          'capsuleType': 'truck',
-          'state': 'reserved',
-          'date': '2026-10-03',
-          'price': '不明',
-          'objectName': '定期演奏会',
-        },
-      ]);
+    test('validateOrderCapsules detects malformed capsules across orders and invoices', () {
+      final issues = DrivePdfReconnectWorkflow.validateOrderCapsules(
+        [
+          {
+            'id': 'valid-truck',
+            'capsuleType': 'truck',
+            'state': 'reserved',
+            'date': '2026-10-03',
+            'price': '不明',
+            'objectName': '定期演奏会',
+          },
+        ],
+        invoicesDocs: [
+          {
+            'id': 'broken-inv',
+            'capsuleType': 'invoice',
+            'parentOrderId': 'missing-parent',
+            'state': 'invalid_state',
+            'date': '',
+            'price': '0',
+            'objectName': '',
+          },
+        ],
+      );
 
       expect(issues.length, 1);
       expect(issues.single.orderId, 'broken-inv');
@@ -928,7 +1081,8 @@ void main() {
           ),
         ],
         collections: {
-          'orders': [
+          'orders': [],
+          'invoices': [
             {
               'id': 'ord-1206',
               'date': '2025-12-06',
@@ -936,7 +1090,6 @@ void main() {
               'capsuleType': 'invoice',
             },
           ],
-          'invoices': [],
           'payment/matched/records': [],
           'payment/unmatched/records': [],
         },
@@ -952,7 +1105,9 @@ void main() {
       final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
       final summary = await workflow.run(
         collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
         generateWatermarkImage: true,
+        verifyPdfPrices: false,
       );
 
       expect(summary.alreadyLinkedCount, 1);
@@ -960,7 +1115,8 @@ void main() {
       expect(gateway.uploadImageCount, 0);
       expect(gateway.savedWrites.length, 1);
 
-      // 新規作成注文にも既存 JPG が紐付き、重複アップロードされない
+      // 新規作成請求書にも既存 JPG が紐付き、重複アップロードされない
+      expect(gateway.savedWrites[0]['collectionId'], 'invoices');
       expect(
         gateway.savedWrites[0]['data']['pdfUrl'],
         'https://drive.google.com/file/d/pdf-1207-orphan/view?usp=drivesdk',
@@ -971,7 +1127,7 @@ void main() {
       );
     });
 
-    test('runRelinkExistingOrdersFlow independently relinks missing imageUrl for existing orders', () async {
+    test('runRelinkExistingOrdersFlow independently relinks missing imageUrl for existing invoices', () async {
       final gateway = FakeDrivePdfReconnectGateway(
         drivePdfs: [
           DrivePdfFile(
@@ -988,7 +1144,8 @@ void main() {
           ),
         ],
         collections: {
-          'orders': [
+          'orders': [],
+          'invoices': [
             {
               'id': 'ord-1206',
               'date': '2025-12-06',
@@ -1002,17 +1159,219 @@ void main() {
       final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
       final relinkSummary = await workflow.runRelinkExistingOrdersFlow(
         collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
       );
 
       expect(relinkSummary.scannedOrdersCount, 1);
       expect(relinkSummary.updatedCount, 1);
       expect(relinkSummary.failedCount, 0);
       expect(gateway.savedWrites.length, 1);
+      expect(gateway.savedWrites[0]['collectionId'], 'invoices');
       expect(gateway.savedWrites[0]['docId'], 'ord-1206');
       expect(
         gateway.savedWrites[0]['data']['imageUrl'],
         'https://drive.google.com/file/d/jpg-1206-linked/view?usp=drivesdk',
       );
+    });
+
+    test('mechanical OCR price check detects mismatches and applies user decision (useOcr, keepExisting, manual, useOcrForAll)', () async {
+      final gateway = FakeDrivePdfReconnectGateway(
+        drivePdfs: [
+          DrivePdfFile(
+            id: 'pdf-match',
+            name: 'Invoice_2026-01-01.pdf',
+            webViewLink: 'https://drive.google.com/file/d/pdf-match/view',
+          ),
+          DrivePdfFile(
+            id: 'pdf-ocr-fix',
+            name: 'Invoice_2026-01-02.pdf',
+            webViewLink: 'https://drive.google.com/file/d/pdf-ocr-fix/view',
+          ),
+          DrivePdfFile(
+            id: 'pdf-keep',
+            name: 'Invoice_2026-01-03.pdf',
+            webViewLink: 'https://drive.google.com/file/d/pdf-keep/view',
+          ),
+          DrivePdfFile(
+            id: 'pdf-manual',
+            name: 'Invoice_2026-01-04.pdf',
+            webViewLink: 'https://drive.google.com/file/d/pdf-manual/view',
+          ),
+          DrivePdfFile(
+            id: 'pdf-all-1',
+            name: 'Invoice_2026-01-05.pdf',
+            webViewLink: 'https://drive.google.com/file/d/pdf-all-1/view',
+          ),
+          DrivePdfFile(
+            id: 'pdf-all-2',
+            name: 'Invoice_2026-01-06.pdf',
+            webViewLink: 'https://drive.google.com/file/d/pdf-all-2/view',
+          ),
+        ],
+        collections: {
+          'orders': [],
+          'invoices': [
+            {
+              'id': 'inv-match',
+              'date': '2026-01-01',
+              'price': '20000',
+              'totalAmount': 20000,
+              'capsuleType': 'invoice',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-match/view',
+            },
+            {
+              'id': 'inv-ocr-fix',
+              'date': '2026-01-02',
+              'price': '10000',
+              'totalAmount': 10000,
+              'capsuleType': 'invoice',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-ocr-fix/view',
+            },
+            {
+              'id': 'inv-keep',
+              'date': '2026-01-03',
+              'price': '15000',
+              'totalAmount': 15000,
+              'capsuleType': 'invoice',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-keep/view',
+            },
+            {
+              'id': 'inv-manual',
+              'date': '2026-01-04',
+              'price': '12000',
+              'totalAmount': 12000,
+              'capsuleType': 'invoice',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-manual/view',
+            },
+            {
+              'id': 'inv-all-1',
+              'date': '2026-01-05',
+              'price': '11000',
+              'totalAmount': 11000,
+              'capsuleType': 'invoice',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-all-1/view',
+            },
+            {
+              'id': 'inv-all-2',
+              'date': '2026-01-06',
+              'price': '13000',
+              'totalAmount': 13000,
+              'capsuleType': 'invoice',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-all-2/view',
+            },
+          ],
+        },
+        mechanicalOcrByFileId: {
+          'pdf-match': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 20000),
+            method: 'pdftotext',
+            rawText: '合計 20,000円',
+          ),
+          'pdf-ocr-fix': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 24500),
+            method: 'pdftotext',
+            rawText: 'お支払い総合計 24,500円',
+          ),
+          'pdf-keep': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 15500),
+            method: 'pdftotext',
+            rawText: '合計 15,500円',
+          ),
+          'pdf-manual': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 19000),
+            method: 'tesseract',
+            rawText: '合計 19,000円',
+          ),
+          'pdf-all-1': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 21000),
+            method: 'pdftotext',
+            rawText: '合計 21,000円',
+          ),
+          'pdf-all-2': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 23000),
+            method: 'pdftotext',
+            rawText: '合計 23,000円',
+          ),
+        },
+      );
+
+      final promptedIds = <String>[];
+      final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
+      final results = await workflow.runVerifyPdfPricesFlow(
+        collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
+        onPriceMismatch: (ctx) async {
+          promptedIds.add(ctx.invoiceId);
+          switch (ctx.invoiceId) {
+            case 'inv-ocr-fix':
+              return const PriceMismatchResolution(PriceMismatchDecision.useOcr);
+            case 'inv-keep':
+              return const PriceMismatchResolution(
+                  PriceMismatchDecision.keepExisting);
+            case 'inv-manual':
+              return const PriceMismatchResolution(
+                PriceMismatchDecision.manual,
+                manualAmount: 18200,
+              );
+            case 'inv-all-1':
+              return const PriceMismatchResolution(
+                  PriceMismatchDecision.useOcrForAll);
+            default:
+              return const PriceMismatchResolution(PriceMismatchDecision.skip);
+          }
+        },
+      );
+
+      expect(results.length, 6);
+      // inv-match は一致のためプロンプトされない。inv-all-2 は useOcrForAll で自動適用。
+      expect(promptedIds, ['inv-ocr-fix', 'inv-keep', 'inv-manual', 'inv-all-1']);
+
+      expect(results[0].action, PriceCheckAction.matched);
+      expect(results[1].action, PriceCheckAction.updatedToOcr);
+      expect(results[1].appliedAmount, 24500);
+      expect(results[2].action, PriceCheckAction.keptExisting);
+      expect(results[3].action, PriceCheckAction.updatedToManual);
+      expect(results[3].appliedAmount, 18200);
+      expect(results[4].action, PriceCheckAction.updatedToOcr);
+      expect(results[4].appliedAmount, 21000);
+      expect(results[5].action, PriceCheckAction.updatedToOcr);
+      expect(results[5].appliedAmount, 23000);
+
+      expect(gateway.savedWrites.length, 4);
+      expect(gateway.savedWrites[0]['docId'], 'inv-ocr-fix');
+      expect(gateway.savedWrites[0]['data']['totalAmount'], 24500);
+      expect(gateway.savedWrites[1]['docId'], 'inv-manual');
+      expect(gateway.savedWrites[1]['data']['totalAmount'], 18200);
+    });
+
+    test('promptPriceMismatchWithIo handles manual input and validation in console', () async {
+      final inputs = <String>['9', '3', 'abc', '27500'];
+      var inputIndex = 0;
+      final output = <String>[];
+
+      final res = await DrivePdfReconnectWorkflow.promptPriceMismatchWithIo(
+        const PriceMismatchContext(
+          invoiceId: 'inv-1',
+          collectionId: 'invoices',
+          objectName: 'テスト演奏会',
+          date: '2026-10-03',
+          pdfName: 'Invoice_2026-10-03.pdf',
+          pdfUrl: 'https://drive.google.com/file/d/pdf-1/view',
+          recordedAmount: 20000,
+          recordedPriceRaw: '20000',
+          ocrAmount: 27000,
+          ocrMethod: 'pdftotext',
+          matchedAmountLines: ['お支払い総合計 ¥27,000'],
+        ),
+        readLine: () => inputIndex < inputs.length ? inputs[inputIndex++] : null,
+        writeLine: output.add,
+      );
+
+      expect(res.decision, PriceMismatchDecision.manual);
+      expect(res.manualAmount, 27500);
+      expect(output.join('\n'), contains('現在の記録値 : ¥20000'));
+      expect(output.join('\n'), contains('機械OCR抽出値: ¥27000'));
+      expect(output.join('\n'), contains('正の整数を入力してください'));
     });
   });
 }

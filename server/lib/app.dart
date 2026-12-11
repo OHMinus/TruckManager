@@ -72,32 +72,49 @@ class App {
   Future<void> runRentACarWorkflow() => _rentACarWorkflow.run();
   Future<void> runPaymentSyncWorkflow({String? mailQuery}) =>
       _paymentSyncWorkflow.run(mailQuery: mailQuery);
+  Future<String> _readAssetOrDefault(String key, String fallback) async {
+    try {
+      return await AssetLoader.readAsset(key);
+    } catch (_) {
+      return fallback;
+    }
+  }
+
   Future<ReconnectSummary> runDrivePdfReconnectWorkflow({
     String? folderId,
+    String? invoicesCollectionId,
     bool dryRun = false,
     bool generateWatermarkImage = true,
     bool markAsLineSent = true,
+    bool verifyPdfPrices = true,
   }) =>
       _drivePdfReconnectWorkflow.run(
         folderId: folderId,
+        invoicesCollectionId: invoicesCollectionId,
         dryRun: dryRun,
         generateWatermarkImage: generateWatermarkImage,
         markAsLineSent: markAsLineSent,
+        verifyPdfPrices: verifyPdfPrices,
       );
 
   Future<RelinkExistingOrdersSummary> runDriveRelinkExistingOrdersFlow({
     String? folderId,
+    String? invoicesCollectionId,
     bool dryRun = false,
   }) =>
       _drivePdfReconnectWorkflow.runRelinkExistingOrdersFlow(
         folderId: folderId,
+        invoicesCollectionId: invoicesCollectionId,
         dryRun: dryRun,
       );
 
   /// Firestore 上の未送信（isLineSent == false）の OrderCapsule をまとめて LINE 送信する
   Future<void> sendUnsentOrders() async {
     try {
-      final collectionId = await AssetLoader.readAsset('FIRESTORE_COLLECTION');
+      final ordersCollectionId =
+          await AssetLoader.readAsset('FIRESTORE_COLLECTION');
+      final invoicesCollectionId = await _readAssetOrDefault(
+          'FIRESTORE_INVOICES_COLLECTION', 'invoices');
       final filter = Filter(
         fieldFilter: FieldFilter(
           field: FieldReference(fieldPath: 'isLineSent'),
@@ -106,26 +123,40 @@ class App {
         ),
       );
 
-      final docs = await _firestore.queryDocuments(
-        collectionId: collectionId,
-        filter: filter,
-      );
+      final collectionByOrderId = <String, String>{};
+      final combinedById = <String, OrderCapsule>{};
 
-      if (docs.isEmpty) {
+      for (final col in <String>{ordersCollectionId, invoicesCollectionId}) {
+        try {
+          final docs = await _firestore.queryDocuments(
+            collectionId: col,
+            filter: filter,
+          );
+          for (final doc in docs) {
+            final order = OrderCapsule.fromJson(doc);
+            if (order.id.isEmpty || order.isLineSent) continue;
+            combinedById[order.id] = order;
+            collectionByOrderId[order.id] = col;
+          }
+        } catch (e) {
+          print('Error querying unsent orders from "$col": $e');
+        }
+      }
+
+      final unsentOrders = combinedById.values.toList();
+      if (unsentOrders.isEmpty) {
         print('No unsent orders found for LINE notification.');
         return;
       }
 
-      final unsentOrders = docs
-          .map((doc) => OrderCapsule.fromJson(doc))
-          .where((order) => !order.isLineSent)
-          .toList();
       final sentOrders = await _line.SendUnsentOrders(unsentOrders);
 
       for (final sentOrder in sentOrders) {
         if (sentOrder.id.isNotEmpty) {
+          final targetCol =
+              collectionByOrderId[sentOrder.id] ?? ordersCollectionId;
           await _firestore.saveDocument(
-            collectionId: collectionId,
+            collectionId: targetCol,
             docId: sentOrder.id,
             data: {'isLineSent': true},
           );

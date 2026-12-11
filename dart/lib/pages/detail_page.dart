@@ -8,20 +8,25 @@ import 'package:shared/capsules.dart' as model;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/firestore_service.dart';
+import '../utils/billing_utils.dart';
 
 class _DetailData {
   final model.OrderCapsule capsule;
   final Map<String, dynamic> raw;
+  final String collection;
   final List<OrderRecord> relatedInvoices;
   final OrderRecord? parentTruckOrder;
+  final List<OrderRecord> parentRelatedInvoices;
   final List<Map<String, dynamic>> history;
   final List<DuplicateOrderCandidate> duplicateCandidates;
 
   const _DetailData({
     required this.capsule,
     required this.raw,
+    this.collection = FirestoreService.ordersCollection,
     this.relatedInvoices = const [],
     this.parentTruckOrder,
+    this.parentRelatedInvoices = const [],
     this.history = const [],
     this.duplicateCandidates = const [],
   });
@@ -67,22 +72,21 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Future<_DetailData> _fetchDetailData(String id) async {
-    final rawData = await _firestoreService.getOrderById(id);
-    if (rawData == null) throw Exception("Order not found");
-    final capsule = model.OrderCapsule.fromJson(rawData);
+    final record = await _firestoreService.getOrderRecordById(id);
+    if (record == null) throw Exception("Order not found");
+    final capsule = record.capsule;
+    final rawData = record.raw;
     final docId = capsule.id.isNotEmpty ? capsule.id : id;
-    final history = await _firestoreService.getOrderHistory(docId);
+    final history = await _firestoreService.getOrderHistory(
+      docId,
+      collection: record.collection,
+    );
 
     List<DuplicateOrderCandidate> duplicateCandidates = const [];
     try {
       final allOrders = await _firestoreService.getAllOrdersForMatching();
-      final currentRecord = OrderRecord(
-        id: docId,
-        capsule: capsule,
-        raw: rawData,
-      );
       duplicateCandidates = FirestoreService.findPotentialDuplicateOrders(
-        currentRecord,
+        record,
         allOrders,
       );
     } catch (e) {
@@ -94,13 +98,22 @@ class _DetailPageState extends State<DetailPage> {
           ? capsule.parentOrderId
           : (rawData['relatedOrderId']?.toString() ?? '');
       OrderRecord? parentRecord;
+      List<OrderRecord> parentRelated = const [];
       if (parentId.isNotEmpty) {
         parentRecord = await _firestoreService.getOrderRecordById(parentId);
+        if (parentRecord != null) {
+          parentRelated = await _firestoreService.getRelatedInvoicesForOrder(
+            parentRecord.id,
+            parentRecord.capsule.relatedInvoiceIds,
+          );
+        }
       }
       return _DetailData(
         capsule: capsule,
         raw: rawData,
+        collection: record.collection,
         parentTruckOrder: parentRecord,
+        parentRelatedInvoices: parentRelated,
         history: history,
         duplicateCandidates: duplicateCandidates,
       );
@@ -113,6 +126,7 @@ class _DetailPageState extends State<DetailPage> {
       return _DetailData(
         capsule: capsule,
         raw: rawData,
+        collection: record.collection,
         relatedInvoices: relatedInvoices,
         history: history,
         duplicateCandidates: duplicateCandidates,
@@ -151,17 +165,6 @@ class _DetailPageState extends State<DetailPage> {
       return rawPrice.trim();
     }
     return '未設定';
-  }
-
-  int _calculateRelatedInvoiceTotal(List<OrderRecord> invoices) {
-    int sum = 0;
-    for (final inv in invoices) {
-      final amount = _parseAmount(inv.raw['totalAmount']) ??
-          _parseAmount(inv.capsule.price) ??
-          0;
-      sum += amount;
-    }
-    return sum;
   }
 
   Uint8List? _decodeInlineImage(dynamic rawBase64) {
@@ -448,6 +451,7 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _confirmAndClearReceipt(
     String targetOrderId, {
     bool isInvoice = false,
+    String? rentacarInvoiceId,
   }) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -481,7 +485,10 @@ class _DetailPageState extends State<DetailPage> {
       if (isInvoice) {
         await _firestoreService.clearInvoiceReceipt(targetOrderId);
       } else {
-        await _firestoreService.clearTruckReceipt(targetOrderId);
+        await _firestoreService.clearTruckReceipt(
+          targetOrderId,
+          rentacarInvoiceId: rentacarInvoiceId,
+        );
       }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -504,8 +511,9 @@ class _DetailPageState extends State<DetailPage> {
 
   Future<void> _showMoveReceiptToOrderDialog(
     model.OrderCapsule sourceOrder,
-    Map<String, dynamic> rawData,
-  ) async {
+    Map<String, dynamic> rawData, {
+    OrderRecord? rentacarInvoice,
+  }) async {
     final sourceOrderId = sourceOrder.id.isNotEmpty ? sourceOrder.id : widget.id;
     final allTruckOrders = await _firestoreService.getTruckOrders();
     if (!mounted) return;
@@ -671,6 +679,7 @@ class _DetailPageState extends State<DetailPage> {
       await _firestoreService.moveTruckReceipt(
         fromOrderId: sourceOrderId,
         toOrderId: targetOrderId,
+        invoiceId: rentacarInvoice?.id,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -704,12 +713,26 @@ class _DetailPageState extends State<DetailPage> {
     model.OrderCapsule targetOrder,
   ) async {
     final targetOrderId = targetOrder.id.isNotEmpty ? targetOrder.id : widget.id;
-    final allTruckOrders = await _firestoreService.getTruckOrders();
+    final allRecords = await _firestoreService.getAllOrdersForMatching();
     if (!mounted) return;
 
+    final allTruckOrders = allRecords
+        .where((r) => r.capsule.isTruckReservation && r.id != targetOrderId)
+        .toList();
+
+    final Map<String, OrderRecord> rentacarInvByTruckId = {};
+    for (final truck in allTruckOrders) {
+      final linked = findLinkedInvoicesInMemory(truck.id, allRecords);
+      final breakdown = calculateTruckCostBreakdown(truck, linked);
+      if (breakdown.rentacarInvoices.isNotEmpty) {
+        rentacarInvByTruckId[truck.id] = breakdown.rentacarInvoices.first;
+      }
+    }
+
     final ordersWithReceipt = allTruckOrders
-        .where(
-            (o) => o.id != targetOrderId && FirestoreService.hasReceiptData(o.raw))
+        .where((o) =>
+            rentacarInvByTruckId.containsKey(o.id) ||
+            FirestoreService.hasReceiptData(o.raw))
         .toList();
 
     if (ordersWithReceipt.isEmpty) {
@@ -741,10 +764,20 @@ class _DetailPageState extends State<DetailPage> {
         return StatefulBuilder(
           builder: (context, setDialogState) {
             Widget buildSourceTile(OrderRecord rec, {String? extraLabel}) {
-              final rDate = rec.raw['receiptDate']?.toString() ?? '';
-              final rIssuer = rec.raw['receiptIssuer']?.toString() ?? '';
-              final rAmount = _parseAmount(rec.raw['receiptAmount']);
-              final amountText = rAmount != null
+              final linkedInv = rentacarInvByTruckId[rec.id];
+              final rDate = linkedInv != null
+                  ? (linkedInv.raw['receiptDate']?.toString().trim() ??
+                      linkedInv.capsule.date)
+                  : (rec.raw['receiptDate']?.toString() ?? '');
+              final rIssuer = linkedInv != null
+                  ? (linkedInv.raw['receiptIssuer']?.toString().trim() ??
+                      linkedInv.raw['myCompany']?.toString() ??
+                      '')
+                  : (rec.raw['receiptIssuer']?.toString() ?? '');
+              final rAmount = linkedInv != null
+                  ? extractOrderAmount(linkedInv)
+                  : _parseAmount(rec.raw['receiptAmount']);
+              final amountText = (rAmount != null && rAmount > 0)
                   ? '¥${_yenFormat.format(rAmount)}'
                   : _formatPaymentAmount(rec.capsule.price);
               final details = <String>[
@@ -843,6 +876,7 @@ class _DetailPageState extends State<DetailPage> {
       await _firestoreService.moveTruckReceipt(
         fromOrderId: selectedSourceId,
         toOrderId: targetOrderId,
+        invoiceId: rentacarInvByTruckId[selectedSourceId]?.id,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1253,6 +1287,15 @@ class _DetailPageState extends State<DetailPage> {
     final data = snapshot.data!;
     final model.OrderCapsule order = data.capsule;
     final Map<String, dynamic> rawData = data.raw;
+    final currentRecord = OrderRecord(
+      id: order.id.isNotEmpty ? order.id : widget.id,
+      capsule: order,
+      raw: rawData,
+      collection: data.collection,
+    );
+    final TruckCostBreakdown? truckBreakdown = order.isTruckReservation
+        ? calculateTruckCostBreakdown(currentRecord, data.relatedInvoices)
+        : null;
 
     final String? carType = rawData['carType']?.toString();
     final bool isSemiMedium =
@@ -1333,20 +1376,38 @@ class _DetailPageState extends State<DetailPage> {
           ],
           const SizedBox(height: 16),
 
-          // トラック予約の場合は「支払い金額」と「関連した請求の合計額」をそれぞれ表示
+          // トラック予約の場合は「レンタカー単体」「関連費用」「関連も含めた合計」をそれぞれ表示
           if (order.isTruckReservation) ...[
-            _buildPaymentSummaryCard(order, data.relatedInvoices),
+            _buildPaymentSummaryCard(currentRecord, truckBreakdown!),
             const SizedBox(height: 16),
-            _buildTruckReceiptCard(context, order, rawData),
+            _buildTruckReceiptCard(
+              context,
+              currentRecord,
+              rawData,
+              truckBreakdown,
+            ),
             const SizedBox(height: 16),
-            _buildRelatedInvoicesCard(context, order, data.relatedInvoices),
+            _buildRelatedInvoicesCard(
+              context,
+              order,
+              truckBreakdown.otherRelatedInvoices,
+            ),
             const SizedBox(height: 16),
           ] else ...[
-            _buildInvoiceSummaryCard(order, data.parentTruckOrder),
+            _buildInvoiceSummaryCard(
+              order,
+              data.parentTruckOrder,
+              data.parentRelatedInvoices,
+            ),
             const SizedBox(height: 16),
             _buildInvoiceReceiptCard(context, order, rawData),
             const SizedBox(height: 16),
-            _buildParentTruckOrderCard(context, order, data.parentTruckOrder),
+            _buildParentTruckOrderCard(
+              context,
+              order,
+              data.parentTruckOrder,
+              data.parentRelatedInvoices,
+            ),
             const SizedBox(height: 16),
           ],
 
@@ -1743,12 +1804,16 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Widget _buildPaymentSummaryCard(
-    model.OrderCapsule order,
-    List<OrderRecord> relatedInvoices,
+    OrderRecord truckRecord,
+    TruckCostBreakdown breakdown,
   ) {
-    final paymentDisplay = _formatPaymentAmount(order.price);
-    final relatedTotal = _calculateRelatedInvoiceTotal(relatedInvoices);
-    final relatedTotalDisplay = '¥${_yenFormat.format(relatedTotal)}';
+    final rentacarDisplay = breakdown.rentacarAmount > 0
+        ? '¥${_yenFormat.format(breakdown.rentacarAmount)}'
+        : _formatPaymentAmount(truckRecord.capsule.price);
+    final relatedDisplay = '¥${_yenFormat.format(breakdown.relatedAmount)}';
+    final totalDisplay = breakdown.totalIncludingRelated > 0
+        ? '¥${_yenFormat.format(breakdown.totalIncludingRelated)}'
+        : _formatPaymentAmount(truckRecord.capsule.price);
 
     return Card(
       elevation: 2,
@@ -1776,7 +1841,7 @@ class _DetailPageState extends State<DetailPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '支払い金額',
+                          'レンタカー単体 (${breakdown.rentacarInvoices.length}件)',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
@@ -1785,9 +1850,9 @@ class _DetailPageState extends State<DetailPage> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          paymentDisplay,
+                          rentacarDisplay,
                           style: TextStyle(
-                            fontSize: 20,
+                            fontSize: 19,
                             fontWeight: FontWeight.bold,
                             color: Colors.indigo.shade900,
                           ),
@@ -1796,7 +1861,7 @@ class _DetailPageState extends State<DetailPage> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Container(
                     padding: const EdgeInsets.all(12),
@@ -1808,7 +1873,7 @@ class _DetailPageState extends State<DetailPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '関連した請求の合計額 (${relatedInvoices.length}件)',
+                          '関連費用 (${breakdown.otherRelatedInvoices.length}件)',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
@@ -1817,9 +1882,9 @@ class _DetailPageState extends State<DetailPage> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          relatedTotalDisplay,
+                          relatedDisplay,
                           style: TextStyle(
-                            fontSize: 20,
+                            fontSize: 19,
                             fontWeight: FontWeight.bold,
                             color: Colors.teal.shade900,
                           ),
@@ -1830,6 +1895,37 @@ class _DetailPageState extends State<DetailPage> {
                 ),
               ],
             ),
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: Colors.deepPurple.shade50,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.deepPurple.shade100),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    '関連も含めた合計 (${breakdown.allInvoices.length}件)',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.deepPurple.shade900,
+                    ),
+                  ),
+                  Text(
+                    totalDisplay,
+                    style: TextStyle(
+                      fontSize: 21,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.deepPurple.shade900,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -1839,12 +1935,25 @@ class _DetailPageState extends State<DetailPage> {
   Widget _buildInvoiceSummaryCard(
     model.OrderCapsule order,
     OrderRecord? parentTruckOrder,
+    List<OrderRecord> parentRelatedInvoices,
   ) {
     final isPaid = order.state == model.State.paid;
     final amountDisplay = _formatPaymentAmount(order.price);
-    final parentAmountDisplay = parentTruckOrder != null
-        ? _formatPaymentAmount(parentTruckOrder.capsule.price)
-        : '未連携';
+    final String parentAmountDisplay;
+    final String parentTotalDisplay;
+    if (parentTruckOrder != null) {
+      final parentBreakdown =
+          calculateTruckCostBreakdown(parentTruckOrder, parentRelatedInvoices);
+      parentAmountDisplay = parentBreakdown.rentacarAmount > 0
+          ? '¥${_yenFormat.format(parentBreakdown.rentacarAmount)}'
+          : _formatPaymentAmount(parentTruckOrder.capsule.price);
+      parentTotalDisplay = parentBreakdown.totalIncludingRelated > 0
+          ? '¥${_yenFormat.format(parentBreakdown.totalIncludingRelated)}'
+          : parentAmountDisplay;
+    } else {
+      parentAmountDisplay = '未連携';
+      parentTotalDisplay = '未連携';
+    }
 
     return Card(
       elevation: 2,
@@ -1904,7 +2013,7 @@ class _DetailPageState extends State<DetailPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '連携トラック支払い金額',
+                          '連携トラック（単体 / 合計）',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
@@ -1913,9 +2022,12 @@ class _DetailPageState extends State<DetailPage> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          parentAmountDisplay,
+                          parentTruckOrder != null &&
+                                  parentTotalDisplay != parentAmountDisplay
+                              ? '$parentAmountDisplay (計 $parentTotalDisplay)'
+                              : parentAmountDisplay,
                           style: TextStyle(
-                            fontSize: 20,
+                            fontSize: 17,
                             fontWeight: FontWeight.bold,
                             color: Colors.teal.shade900,
                           ),
@@ -2056,17 +2168,52 @@ class _DetailPageState extends State<DetailPage> {
 
   Widget _buildTruckReceiptCard(
     BuildContext context,
-    model.OrderCapsule order,
+    OrderRecord truckRecord,
     Map<String, dynamic> rawData,
+    TruckCostBreakdown breakdown,
   ) {
+    final order = truckRecord.capsule;
     final targetOrderId = order.id.isNotEmpty ? order.id : widget.id;
-    final receiptUrl = rawData['receiptUrl']?.toString() ?? '';
-    final receiptDate = rawData['receiptDate']?.toString() ?? '';
-    final receiptIssuer = rawData['receiptIssuer']?.toString() ?? '';
-    final receiptAmount = _parseAmount(rawData['receiptAmount']);
-    final receiptImageBytes =
-        _decodeInlineImage(rawData['receiptImageBase64']);
-    final hasReceipt = FirestoreService.hasReceiptData(rawData);
+    final rentacarInvoices = breakdown.rentacarInvoices;
+    final firstRentacar =
+        rentacarInvoices.isNotEmpty ? rentacarInvoices.first : null;
+    final legacyHasReceipt = FirestoreService.hasReceiptData(rawData);
+    final hasReceipt = firstRentacar != null || legacyHasReceipt;
+
+    final String receiptUrl;
+    final String pdfUrl;
+    final String receiptDate;
+    final String receiptIssuer;
+    final int? receiptAmount;
+    final Uint8List? receiptImageBytes;
+
+    if (firstRentacar != null) {
+      final r = firstRentacar.raw;
+      receiptUrl = (r['receiptUrl']?.toString().trim() ?? '').isNotEmpty
+          ? r['receiptUrl'].toString().trim()
+          : (r['imageUrl']?.toString().trim() ?? '');
+      pdfUrl = r['pdfUrl']?.toString().trim() ?? '';
+      receiptDate = (r['receiptDate']?.toString().trim() ?? '').isNotEmpty
+          ? r['receiptDate'].toString().trim()
+          : ((r['invoiceDate']?.toString().trim() ?? '').isNotEmpty
+              ? r['invoiceDate'].toString().trim()
+              : firstRentacar.capsule.date);
+      receiptIssuer = (r['receiptIssuer']?.toString().trim() ?? '').isNotEmpty
+          ? r['receiptIssuer'].toString().trim()
+          : (r['myCompany']?.toString().trim() ?? '');
+      receiptAmount = extractOrderAmount(firstRentacar);
+      receiptImageBytes = _decodeInlineImage(r['receiptImageBase64']) ??
+          _decodeInlineImage(r['invoiceImageBase64']);
+    } else {
+      receiptUrl = (rawData['receiptUrl']?.toString().trim() ?? '').isNotEmpty
+          ? rawData['receiptUrl'].toString().trim()
+          : (rawData['imageUrl']?.toString().trim() ?? '');
+      pdfUrl = rawData['pdfUrl']?.toString().trim() ?? '';
+      receiptDate = rawData['receiptDate']?.toString() ?? '';
+      receiptIssuer = rawData['receiptIssuer']?.toString() ?? '';
+      receiptAmount = _parseAmount(rawData['receiptAmount']);
+      receiptImageBytes = _decodeInlineImage(rawData['receiptImageBase64']);
+    }
 
     return Card(
       elevation: 2,
@@ -2080,14 +2227,16 @@ class _DetailPageState extends State<DetailPage> {
               children: [
                 const Expanded(
                   child: Text(
-                    'トラック領収書',
+                    'トラック領収書・請求書 (invoices)',
                     style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                   ),
                 ),
                 TextButton.icon(
                   onPressed: () async {
-                    final result = await context.push<String>(
-                        '/truck-new?orderId=$targetOrderId&state=paid');
+                    final route = firstRentacar != null
+                        ? '/upload?editId=${firstRentacar.id}&category=rentacar'
+                        : '/upload?orderId=$targetOrderId&category=rentacar&state=paid';
+                    final result = await context.push<String>(route);
                     if (result != null && mounted) {
                       _reload();
                     }
@@ -2097,7 +2246,10 @@ class _DetailPageState extends State<DetailPage> {
                 ),
                 if (hasReceipt)
                   IconButton(
-                    onPressed: () => _confirmAndClearReceipt(targetOrderId),
+                    onPressed: () => _confirmAndClearReceipt(
+                      targetOrderId,
+                      rentacarInvoiceId: firstRentacar?.id,
+                    ),
                     icon: const Icon(Icons.delete_outline, color: Colors.red),
                     tooltip: '領収書を削除',
                   ),
@@ -2111,8 +2263,11 @@ class _DetailPageState extends State<DetailPage> {
                 children: [
                   if (hasReceipt)
                     OutlinedButton.icon(
-                      onPressed: () =>
-                          _showMoveReceiptToOrderDialog(order, rawData),
+                      onPressed: () => _showMoveReceiptToOrderDialog(
+                        order,
+                        rawData,
+                        rentacarInvoice: firstRentacar,
+                      ),
                       icon: const Icon(Icons.swap_horiz, size: 18),
                       label: const Text('別の予約へ移動'),
                     )
@@ -2121,6 +2276,13 @@ class _DetailPageState extends State<DetailPage> {
                       onPressed: () => _showPullReceiptFromOrderDialog(order),
                       icon: const Icon(Icons.link, size: 18),
                       label: const Text('別予約の領収書を連携'),
+                    ),
+                  if (firstRentacar != null)
+                    OutlinedButton.icon(
+                      onPressed: () =>
+                          context.push('/order/${firstRentacar.id}'),
+                      icon: const Icon(Icons.open_in_new, size: 18),
+                      label: const Text('領収書詳細を開く'),
                     ),
                 ],
               ),
@@ -2151,7 +2313,7 @@ class _DetailPageState extends State<DetailPage> {
               ],
               if (receiptDate.isNotEmpty)
                 _buildListTile(Icons.calendar_today, '領収日', receiptDate),
-              if (receiptAmount != null)
+              if (receiptAmount != null && receiptAmount > 0)
                 _buildListTile(
                   Icons.receipt,
                   '領収金額',
@@ -2159,20 +2321,58 @@ class _DetailPageState extends State<DetailPage> {
                 ),
               if (receiptIssuer.isNotEmpty)
                 _buildListTile(Icons.store, '発行元', receiptIssuer),
-              if (receiptUrl.isNotEmpty) ...[
+              if (rentacarInvoices.length > 1)
+                ...rentacarInvoices.skip(1).map((extra) {
+                  final amt = extractOrderAmount(extra);
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.receipt_long, color: Colors.indigo),
+                    title: Text(extra.capsule.objectName.isNotEmpty
+                        ? extra.capsule.objectName
+                        : extra.id),
+                    subtitle: Text(
+                        '${extra.capsule.date} | ¥${_yenFormat.format(amt)}'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => context.push('/order/${extra.id}'),
+                  );
+                }),
+              if (receiptUrl.isNotEmpty || pdfUrl.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                ElevatedButton.icon(
-                  onPressed: () => _launchUrl(receiptUrl),
-                  icon: const Icon(Icons.open_in_new),
-                  label: const Text('領収書データを閲覧'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.indigo,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    if (receiptUrl.isNotEmpty)
+                      ElevatedButton.icon(
+                        onPressed: () => _launchUrl(receiptUrl),
+                        icon: const Icon(Icons.open_in_new),
+                        label: const Text('画像・領収書を閲覧'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.indigo,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                      ),
+                    if (pdfUrl.isNotEmpty)
+                      ElevatedButton.icon(
+                        onPressed: () => _launchUrl(pdfUrl),
+                        icon: const Icon(Icons.picture_as_pdf),
+                        label: const Text('PDFを閲覧'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.teal,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ],
             ],
@@ -2303,8 +2503,18 @@ class _DetailPageState extends State<DetailPage> {
     BuildContext context,
     model.OrderCapsule invoiceOrder,
     OrderRecord? parentTruckOrder,
+    List<OrderRecord> parentRelatedInvoices,
   ) {
     final currentParentId = parentTruckOrder?.id ?? invoiceOrder.parentOrderId;
+    final parentBreakdown = parentTruckOrder != null
+        ? calculateTruckCostBreakdown(parentTruckOrder, parentRelatedInvoices)
+        : null;
+    final parentPriceDisplay = parentBreakdown != null &&
+            parentBreakdown.rentacarAmount > 0
+        ? '¥${_yenFormat.format(parentBreakdown.rentacarAmount)}'
+        : (parentTruckOrder != null
+            ? _formatPaymentAmount(parentTruckOrder.capsule.price)
+            : '未設定');
 
     return Card(
       elevation: 2,
@@ -2356,7 +2566,7 @@ class _DetailPageState extends State<DetailPage> {
                 subtitle: Text(
                   '日付: ${parentTruckOrder.capsule.date.isNotEmpty ? parentTruckOrder.capsule.date : "-"}'
                   '${(parentTruckOrder.raw['carType']?.toString() ?? '').isNotEmpty ? " | 車種: ${parentTruckOrder.raw['carType']}" : ""}'
-                  '\n支払い金額: ${_formatPaymentAmount(parentTruckOrder.capsule.price)}'
+                  '\nレンタカー金額: $parentPriceDisplay'
                   ' | ${model.StateJp[parentTruckOrder.capsule.state] ?? parentTruckOrder.capsule.state.name}',
                 ),
                 trailing: const Icon(Icons.chevron_right),

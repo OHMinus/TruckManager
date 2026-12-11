@@ -156,4 +156,38 @@ void main() {
       expect(merged.totalAmount, 25000);
     });
   });
+
+  group('PdfService.extractRelevantAmountLines & MechanicalOcrResult', () {
+    test('extractRelevantAmountLines filters and deduplicates currency/total lines', () {
+      const sample = '''
+        ニッポンレンタカーサービス株式会社
+        領収書
+        日付: 2026-10-03
+        小計 20,000円
+        小計 20,000円
+        消費税 2,000円
+        お支払い総合計 ¥22,000
+        ありがとうございました
+      ''';
+      final lines = PdfService.extractRelevantAmountLines(sample);
+      expect(lines, [
+        '領収書',
+        '小計 20,000円',
+        '消費税 2,000円',
+        'お支払い総合計 ¥22,000',
+      ]);
+    });
+
+    test('MechanicalOcrResult exposes totalAmount from invoice', () {
+      final res = MechanicalOcrResult(
+        invoice: InvoiceCapsule(totalAmount: 19800),
+        method: 'pdftotext',
+        rawText: 'お支払い総合計 19,800円',
+        matchedAmountLines: const ['お支払い総合計 19,800円'],
+      );
+      expect(res.totalAmount, 19800);
+      expect(res.method, 'pdftotext');
+      expect(res.matchedAmountLines, ['お支払い総合計 19,800円']);
+    });
+  });
 }

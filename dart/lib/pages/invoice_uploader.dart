@@ -11,12 +11,14 @@ import '../services/ai_service.dart';
 import '../services/firestore_service.dart';
 import '../services/gdrive_service.dart';
 import '../services/watermark_service.dart';
+import '../utils/billing_utils.dart';
 
 class InvoiceUploaderPage extends StatefulWidget {
   final String? initialOrderId;
   final String? editOrderId;
   final String? initialDate;
   final String? initialStateName;
+  final String? initialCategory;
 
   const InvoiceUploaderPage({
     super.key,
@@ -24,6 +26,7 @@ class InvoiceUploaderPage extends StatefulWidget {
     this.editOrderId,
     this.initialDate,
     this.initialStateName,
+    this.initialCategory,
   });
 
   @override
@@ -58,6 +61,7 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
   bool _showLowAmountWarning = false;
 
   model.State _selectedState = model.State.unpaid;
+  String _invoiceCategory = 'related';
   String? _editingOrderId;
   String _previousParentOrderId = '';
   String? _existingImageBase64;
@@ -79,6 +83,9 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     final requestedState = _parseState(widget.initialStateName);
     if (requestedState != null) {
       _selectedState = requestedState;
+    }
+    if (widget.initialCategory?.trim().toLowerCase() == 'rentacar') {
+      _invoiceCategory = 'rentacar';
     }
     _editingOrderId = widget.editOrderId?.trim().isNotEmpty == true
         ? widget.editOrderId!.trim()
@@ -166,6 +173,7 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
       _reserverController.text = c.reserver;
       _selectedState = overrideState ??
           (c.state == model.State.unknown ? model.State.unpaid : c.state);
+      _invoiceCategory = isRentacarInvoice(record) ? 'rentacar' : 'related';
       _previousParentOrderId = parentId;
       if (_selectedTruckOrderId == null || _selectedTruckOrderId!.isEmpty) {
         _selectedTruckOrderId = parentId.isNotEmpty ? parentId : null;
@@ -259,6 +267,10 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
       }
       if (extracted.myCompany.isNotEmpty) {
         _companyController.text = extracted.myCompany;
+        if (extracted.myCompany.contains('ニッポンレンタカー') ||
+            extracted.myCompany.contains('レンタカー')) {
+          _invoiceCategory = 'rentacar';
+        }
         if (_objectNameController.text.trim().isEmpty) {
           _objectNameController.text = '${extracted.myCompany} 請求書';
         }
@@ -423,6 +435,7 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
         previousParentOrderId: _previousParentOrderId,
         invoiceImageBase64: effectiveBase64,
         imageUrl: effectiveDriveUrl,
+        invoiceCategory: _invoiceCategory,
       );
 
       if (!mounted) return;
@@ -910,6 +923,32 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
                             }
                           },
                   ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              '請求・領収書の区分',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ChoiceChip(
+                  label: const Text('関連費用・その他（燃料・高速等）'),
+                  selected: _invoiceCategory == 'related',
+                  onSelected: busy
+                      ? null
+                      : (_) => setState(() => _invoiceCategory = 'related'),
+                ),
+                ChoiceChip(
+                  label: const Text('レンタカー本体'),
+                  selected: _invoiceCategory == 'rentacar',
+                  onSelected: busy
+                      ? null
+                      : (_) => setState(() => _invoiceCategory = 'rentacar'),
                 ),
               ],
             ),

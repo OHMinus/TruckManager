@@ -9,6 +9,7 @@ class OrderCard extends StatelessWidget {
   final String? resolvedEventName;
   final VoidCallback? onTap;
   final bool showDate;
+  final int? overrideAmount;
 
   const OrderCard({
     super.key,
@@ -16,10 +17,17 @@ class OrderCard extends StatelessWidget {
     this.resolvedEventName,
     this.onTap,
     this.showDate = true,
+    this.overrideAmount,
   });
 
-  String _typeLabel(model.OrderCapsule capsule) {
+  String _typeLabel(OrderRecord record) {
+    final capsule = record.capsule;
     if (capsule.isInvoice) {
+      if (isRentacarInvoice(record)) {
+        return capsule.state == model.State.paid
+            ? 'レンタカー領収書'
+            : 'レンタカー請求書';
+      }
       return capsule.state == model.State.paid ? '領収書' : '請求書';
     }
     return 'トラック予約';
@@ -43,7 +51,7 @@ class OrderCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final capsule = record.capsule;
     final sColor = stateColor(capsule.state);
-    final amount = extractOrderAmount(record);
+    final amount = overrideAmount ?? extractOrderAmount(record);
     final effectiveDate = extractEffectiveDate(record);
     final title = (resolvedEventName != null && resolvedEventName!.trim().isNotEmpty)
         ? resolvedEventName!.trim()
@@ -112,7 +120,7 @@ class OrderCard extends StatelessWidget {
                           borderColor: sColor.withValues(alpha: 0.3),
                         ),
                         _MiniPill(
-                          label: _typeLabel(capsule),
+                          label: _typeLabel(record),
                           textColor: capsule.isInvoice
                               ? const Color(0xFF0F766E)
                               : const Color(0xFF334155),

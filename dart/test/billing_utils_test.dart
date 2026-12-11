@@ -237,4 +237,160 @@ void main() {
       );
     });
   });
+
+  group('Rent-A-Car vs Related cost breakdown & deduplication', () {
+    test('calculateTruckCostBreakdown separates rentacar standalone and related expenses', () {
+      final truck = makeRecord(
+        id: 'Z10001',
+        objectName: '春フェス運搬',
+        date: '2026-12-10',
+        price: '不明',
+        state: model.State.paid,
+        capsuleType: 'truck',
+      );
+      final rentacarInvoice = makeRecord(
+        id: 'inv-rc-1',
+        objectName: '春フェス運搬',
+        date: '2026-12-10',
+        price: '32000',
+        state: model.State.paid,
+        capsuleType: 'invoice',
+        parentOrderId: 'Z10001',
+        extraRaw: {
+          'invoiceCategory': 'rentacar',
+          'myCompany': 'ニッポンレンタカー',
+          'totalAmount': 32000,
+        },
+      );
+      final fuelInvoice = makeRecord(
+        id: 'inv-fuel-1',
+        objectName: 'ENEOS 軽油',
+        date: '2026-12-10',
+        price: '2400',
+        state: model.State.paid,
+        capsuleType: 'invoice',
+        parentOrderId: 'Z10001',
+        extraRaw: {
+          'invoiceCategory': 'related',
+          'myCompany': 'ENEOS',
+          'totalAmount': 2400,
+        },
+      );
+      final etcInvoice = makeRecord(
+        id: 'inv-etc-1',
+        objectName: '高速道路ETC',
+        date: '2026-12-10',
+        price: '1850',
+        state: model.State.unpaid,
+        capsuleType: 'invoice',
+        parentOrderId: 'Z10001',
+        extraRaw: {
+          'invoiceCategory': 'related',
+          'totalAmount': 1850,
+        },
+      );
+
+      final breakdown = calculateTruckCostBreakdown(
+        truck,
+        [rentacarInvoice, fuelInvoice, etcInvoice],
+      );
+      expect(breakdown.rentacarAmount, 32000);
+      expect(breakdown.relatedAmount, 4250);
+      expect(breakdown.totalIncludingRelated, 36250);
+      expect(breakdown.rentacarInvoices.length, 1);
+      expect(breakdown.otherRelatedInvoices.length, 2);
+      expect(breakdown.usesLegacyTruckAmountFallback, isFalse);
+    });
+
+    test('calculateTruckCostBreakdown falls back to legacy truck price when no rentacar invoice exists', () {
+      final legacyTruck = makeRecord(
+        id: 'Z10002',
+        objectName: '旧データ案件',
+        date: '2026-12-10',
+        price: '45000',
+        state: model.State.paid,
+        capsuleType: 'truck',
+      );
+      final fuelInvoice = makeRecord(
+        id: 'inv-fuel-2',
+        objectName: 'ENEOS',
+        date: '2026-12-10',
+        price: '3000',
+        state: model.State.paid,
+        capsuleType: 'invoice',
+        parentOrderId: 'Z10002',
+        extraRaw: {'invoiceCategory': 'related', 'totalAmount': 3000},
+      );
+
+      final breakdown = calculateTruckCostBreakdown(legacyTruck, [fuelInvoice]);
+      expect(breakdown.rentacarAmount, 45000);
+      expect(breakdown.relatedAmount, 3000);
+      expect(breakdown.totalIncludingRelated, 48000);
+      expect(breakdown.usesLegacyTruckAmountFallback, isTrue);
+    });
+
+    test('aggregateEventBilling avoids double-counting truck with linked rentacar invoice in invoices collection', () {
+      final records = [
+        makeRecord(
+          id: 'Z20001',
+          objectName: '冬公演',
+          date: '2026-12-10',
+          price: '30000', // legacy copy if present on orders
+          state: model.State.paid,
+          capsuleType: 'truck',
+          extraRaw: {'rentacarInvoiceId': 'inv-rc-20001'},
+        ),
+        makeRecord(
+          id: 'inv-rc-20001',
+          objectName: '冬公演',
+          date: '2026-12-10',
+          price: '30000',
+          state: model.State.paid,
+          capsuleType: 'invoice',
+          parentOrderId: 'Z20001',
+          extraRaw: {
+            'invoiceCategory': 'rentacar',
+            'myCompany': 'ニッポンレンタカー',
+            'totalAmount': 30000,
+          },
+        ),
+        makeRecord(
+          id: 'inv-rel-20001',
+          objectName: '冬公演 軽油',
+          date: '2026-12-10',
+          price: '2500',
+          state: model.State.unpaid,
+          capsuleType: 'invoice',
+          parentOrderId: 'Z20001',
+          extraRaw: {
+            'invoiceCategory': 'related',
+            'myCompany': 'ENEOS',
+            'totalAmount': 2500,
+          },
+        ),
+      ];
+
+      final deduped = deduplicateBilledRecords(records);
+      expect(deduped.map((r) => r.id).toList(), ['inv-rc-20001', 'inv-rel-20001']);
+
+      final allSummary = aggregateEventBilling(records);
+      expect(allSummary.totalAmount, 32500);
+      expect(allSummary.rentacarAmount, 30000);
+      expect(allSummary.relatedAmount, 2500);
+      expect(allSummary.paidAmount, 30000);
+      expect(allSummary.unpaidAmount, 2500);
+
+      final truckOnly = aggregateEventBilling(
+        records,
+        typeFilter: BillingTypeFilter.truckOnly,
+      );
+      expect(truckOnly.totalAmount, 30000);
+
+      final relatedOnly = aggregateEventBilling(
+        records,
+        typeFilter: BillingTypeFilter.invoiceOnly,
+      );
+      expect(relatedOnly.totalAmount, 2500);
+    });
+  });
 }

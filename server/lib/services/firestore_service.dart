@@ -31,6 +31,7 @@ Future<void> saveDocument({
     required String collectionId,
     required String docId,
     required Map<String, dynamic> data,
+    List<String> fieldsToDelete = const [],
   }) async {
     final rootParent = 'projects/$_project/databases/$_collection/documents';
     final normalizedCollection = collectionId.replaceAll(RegExp(r'^/+|/+$'), '');
@@ -43,7 +44,18 @@ Future<void> saveDocument({
     final safeDocId = docId.replaceAll('/', '-');
     final documentPath = '$normalizedCollection/$safeDocId';
 
-    final document = _createDocumentFromMap(data);
+    final deleteSet = fieldsToDelete
+        .map((f) => f.trim())
+        .where((f) => f.isNotEmpty)
+        .toSet();
+    final filteredData = Map<String, dynamic>.from(data)
+      ..removeWhere((key, _) => deleteSet.contains(key));
+
+    final document = _createDocumentFromMap(filteredData);
+    final updateMaskFields = <String>{
+      ...?document.fields?.keys,
+      ...deleteSet,
+    }.toList();
 
     // 1. メインドキュメントの保存（Try-Catchで更新と新規作成を分岐）
     try {
@@ -51,7 +63,7 @@ Future<void> saveDocument({
       await _api.projects.databases.documents.patch(
         document,
         '$rootParent/$documentPath',
-        updateMask_fieldPaths: document.fields?.keys.toList(),
+        updateMask_fieldPaths: updateMaskFields,
       );
     } catch (e) {
       // 404エラー（見つからない）の場合は新規作成 (createDocument) を実行する
@@ -69,8 +81,11 @@ Future<void> saveDocument({
     }
 
     // 2. 更新履歴の作成
-    final historyData = Map<String, dynamic>.from(data);
+    final historyData = Map<String, dynamic>.from(filteredData);
     historyData['updatedAt'] = DateTime.now().toUtc().toIso8601String();
+    if (deleteSet.isNotEmpty) {
+      historyData['deletedFields'] = deleteSet.toList();
+    }
     final historyDocument = _createDocumentFromMap(historyData);
 
     final historyParentPath = '$rootParent/$normalizedCollection/$safeDocId';
