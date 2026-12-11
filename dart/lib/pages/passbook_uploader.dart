@@ -20,13 +20,8 @@ class _PassbookRowItem {
 
   _PassbookRowItem({
     required this.entry,
-    this.dbDuplicates = const [],
-    this.hasInImageDuplicate = false,
-    this.skipAsDuplicate = false,
     List<String>? selectedOrderIds,
-    this.matchReason = '',
-    this.isManualLink = false,
-  }) : selectedOrderIds = List<String>.from(selectedOrderIds ?? const []);
+  }) : dbDuplicates = const [], hasInImageDuplicate = false, skipAsDuplicate = false, matchReason = '', isManualLink = false, selectedOrderIds = List<String>.from(selectedOrderIds ?? const []);
 
   bool get hasAnyDuplicate => dbDuplicates.isNotEmpty || hasInImageDuplicate;
 }
@@ -395,7 +390,7 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 DropdownButtonFormField<String>(
-                  value: type,
+                  initialValue: type,
                   decoration: const InputDecoration(
                     labelText: '種別',
                     border: OutlineInputBorder(),

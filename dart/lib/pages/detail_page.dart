@@ -1639,7 +1639,7 @@ class _DetailPageState extends State<DetailPage> {
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: Colors.black.withOpacity(0.28),
+                        color: Colors.black.withValues(alpha: 0.28),
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: Text(
@@ -2561,13 +2561,13 @@ class _VehicleSilhouettePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final fillPaint = Paint()
-      ..color = Colors.white.withOpacity(0.18)
+      ..color = Colors.white.withValues(alpha: 0.18)
       ..style = PaintingStyle.fill;
     final accentPaint = Paint()
-      ..color = Colors.white.withOpacity(0.30)
+      ..color = Colors.white.withValues(alpha: 0.30)
       ..style = PaintingStyle.fill;
     final pgPaint = Paint()
-      ..color = Colors.tealAccent.withOpacity(0.85)
+      ..color = Colors.tealAccent.withValues(alpha: 0.85)
       ..strokeWidth = 3.5
       ..strokeCap = StrokeCap.round
       ..style = PaintingStyle.stroke;

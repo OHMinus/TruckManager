@@ -32,10 +32,10 @@ class App {
 
   static Future<App> create() async {
     // 各サービスを非同期で初期化
-    String _collection = await AssetLoader.readAsset('FIRESTORE_DB_NAME');
+    String collection = await AssetLoader.readAsset('FIRESTORE_DB_NAME');
     final pdf = await PdfService.create();
     final drive = await GDriveService.create();
-    final firestore = await FirestoreService.create(_collection);
+    final firestore = await FirestoreService.create(collection);
     final line = await LineNotifyService.create();
     final gmail = GmailServiceImpl();
     final spreadsheet = await SpreadSheetService.create();

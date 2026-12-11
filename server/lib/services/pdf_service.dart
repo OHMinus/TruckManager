@@ -124,7 +124,7 @@ class PdfService {
   Future<InvoiceCapsule> ExtractInvoiceCapsule(File sourcePdf,
       {int amountBorder = 0}) async {
     // 1. まず pdftotext でテキストを抽出
-    print("${sourcePdf.path}");
+    print(sourcePdf.path);
     final text = await _extractTextWithPdfToText(sourcePdf);
 
     // 2. 抽出結果から InvoiceCapsule を生成
@@ -188,7 +188,7 @@ class PdfService {
 
     //フォント設定
     final fontDir = await AssetLoader.readAsset("FONT_DIR");
-    final ttfPath = '${fontDir}/font.ttf';
+    final ttfPath = '$fontDir/font.ttf';
     if (await File(ttfPath).exists() != true) {
       final fontUrl = await AssetLoader.readAsset("FONT_URL");
       await RetriveService.downloadFile(fontUrl, ttfPath);
@@ -200,7 +200,7 @@ class PdfService {
     }
     final uniqueChars = rawText.split('').toSet().join(''); // 重複削除
 
-    final charsetFile = await File('${fontDir}/charset.txt').create();
+    final charsetFile = await File('$fontDir/charset.txt').create();
     await charsetFile.writeAsString(uniqueChars);
     ProcessResult? result;
     // 2. シェルスクリプトを実行してフォント生成
@@ -212,7 +212,7 @@ class PdfService {
           '-s', '32', // 文字サイズ
           '-t', 'sdf',
           ttfPath, // 元となるTTFのパス
-          '-o', '${fontDir}/font.fnt'
+          '-o', '$fontDir/font.fnt'
         ]);
       } catch (e) {
         if (i == 1) {
@@ -222,7 +222,7 @@ class PdfService {
         await Process.run("npm", ["install", "msdf-bmfont-xml"]);
         result = await Process.run("which", ["msdf-bmfont"]);
         print("msdf-bmfont-xml : ${result.stdout}");
-        print("font.ttf : ${await File('${fontDir}/font.ttf').exists()}");
+        print("font.ttf : ${await File('$fontDir/font.ttf').exists()}");
         print("charset : ${await File(charsetFile.path).exists()}");
       }
     }
@@ -234,14 +234,14 @@ class PdfService {
 
     await Process.run('zip', [
       '-j',
-      '${fontDir}/font.zip',
-      '${fontDir}/font.fnt',
-      '${fontDir}/font.png'
+      '$fontDir/font.zip',
+      '$fontDir/font.fnt',
+      '$fontDir/font.png'
     ]);
 
     // ビットマップフォントとして読み込み
 
-    final zip = await File("${fontDir}/font.zip").readAsBytes();
+    final zip = await File("$fontDir/font.zip").readAsBytes();
     final font = img.BitmapFont.fromZip(zip);
     // 5. 画像描画処理
     final imageBytes = await jpgFile.readAsBytes();
@@ -259,7 +259,7 @@ class PdfService {
       );
     }
 
-    await File('${fontDir}/font.zip').delete();
+    await File('$fontDir/font.zip').delete();
 
     return Uint8List.fromList(img.encodeJpg(image));
   }

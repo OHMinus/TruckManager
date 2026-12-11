@@ -10,7 +10,7 @@ class FirestoreService {
 
   FirestoreService(this._api, this._project, this._collection);
 
-  static Future<FirestoreService> create(String _collection) async {
+  static Future<FirestoreService> create(String collection) async {
     String credentialsJson;
     if (await AssetLoader.isDebug()) {
       credentialsJson =
@@ -24,7 +24,7 @@ class FirestoreService {
         credentials, [FirestoreApi.datastoreScope]);
     final project =
         (jsonDecode(credentialsJson) as Map<String, dynamic>)['project_id'];
-    return FirestoreService(FirestoreApi(client), project, _collection);
+    return FirestoreService(FirestoreApi(client), project, collection);
   }
 
 Future<void> saveDocument({

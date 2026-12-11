@@ -165,7 +165,7 @@ class RentACarWorkflow {
               );
             }
           }
-          shift = shiftNullable!;
+          shift = shiftNullable;
         } catch (e, t) {
           GASNotifyService.notifyErrorToGas("faital error : $e \n $t");
           shift = ShiftCapsule(

@@ -192,7 +192,7 @@ class AppService {
 
               await _firestore.saveDocument(
                 collectionId: collectionId,
-                docId: '${order.id}',
+                docId: order.id,
                 data: {
                   ...order.toJson(),
                   'imageUrl': imgUrl,

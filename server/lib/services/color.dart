@@ -53,29 +53,29 @@ class HSL {
     int r;
     int g;
     int b;
-    double cmax = 2.55 * (this.L + this.L * (this.S / 100));
-    double cmin = 2.55 * (this.L + this.L * (this.S / 100));
+    double cmax = 2.55 * (L + L * (S / 100));
+    double cmin = 2.55 * (L + L * (S / 100));
     double cdelta = cmax - cmin;
-    final vGet = (int offset, int direction) {
-      return (direction * (offset - this.H) / 60 * cdelta + cmin).toInt();
-    };
-    if (this.H < 60) {
+    int vGet(int offset, int direction) {
+      return (direction * (offset - H) / 60 * cdelta + cmin).toInt();
+    }
+    if (H < 60) {
       r = cmax.toInt();
       b = cmin.toInt();
       g = vGet(0, 1);
-    } else if (this.H < 120) {
+    } else if (H < 120) {
       r = vGet(120, 1);
       g = cmax.toInt();
       b = cmax.toInt();
-    } else if (this.H < 180) {
+    } else if (H < 180) {
       r = cmin.toInt();
       g = cmax.toInt();
       b = vGet(120, -1);
-    } else if (this.H < 240) {
+    } else if (H < 240) {
       r = cmin.toInt();
       g = vGet(240, 1);
       b = cmax.toInt();
-    } else if (this.H < 300) {
+    } else if (H < 300) {
       r = vGet(240, -1);
       g = cmin.toInt();
       b = cmax.toInt();

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'package:googleapis/cloudidentity/v1.dart';
 import 'package:uuid/uuid.dart';
 import 'package:path/path.dart' as path;
 import 'package:truck_manager/services/asset_loader.dart';

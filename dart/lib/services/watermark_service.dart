@@ -72,7 +72,7 @@ class WatermarkService {
     );
     canvas.drawRRect(
       bgRect,
-      Paint()..color = Colors.black.withOpacity(0.62),
+      Paint()..color = Colors.black.withValues(alpha: 0.62),
     );
 
     textPainter.paint(

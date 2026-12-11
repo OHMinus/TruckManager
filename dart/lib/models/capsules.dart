@@ -36,7 +36,7 @@ class OrderCapsule {
       this.date = '',
       this.price = '',
       this.objectName = '',
-      this.lastUpdated = null,
+      this.lastUpdated,
       this.BGColor = "",
       this.url = '',
       this.id = '',
@@ -80,14 +80,14 @@ class OrderCapsule {
     required InvoiceCapsule invoice,
     required State status, // 例: 'unpaid'
   }) {
-    this.state = status;
-    this.percentage = "${status.index * 25}%";
-    this.date = invoice.invoiceDate;
-    this.price = invoice.totalAmount.toString();
-    this.objectName = shift.eventName;
-    this.lastUpdated = DateTime.now();
-    this.reserver = shift.reserver;
-    this.isLineSent = false;
+    state = status;
+    percentage = "${status.index * 25}%";
+    date = invoice.invoiceDate;
+    price = invoice.totalAmount.toString();
+    objectName = shift.eventName;
+    lastUpdated = DateTime.now();
+    reserver = shift.reserver;
+    isLineSent = false;
   }
 }
 

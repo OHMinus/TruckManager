@@ -638,7 +638,7 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
             ),
             const SizedBox(height: 8),
             DropdownButtonFormField<String?>(
-              value: _existingTruckOrders.any((o) => o.id == _editingOrderId)
+              initialValue: _existingTruckOrders.any((o) => o.id == _editingOrderId)
                   ? _editingOrderId
                   : null,
               isExpanded: true,

@@ -888,7 +888,7 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
                 const SizedBox(width: 12),
                 Expanded(
                   child: DropdownButtonFormField<model.State>(
-                    value: _selectedState,
+                    initialValue: _selectedState,
                     decoration: const InputDecoration(
                       labelText: 'ステータス',
                       border: OutlineInputBorder(),
@@ -1068,7 +1068,7 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
           width: _selectedTruckOrderId == record.id ? 2 : 1,
         ),
         color: _selectedTruckOrderId == record.id
-            ? Theme.of(context).colorScheme.primary.withOpacity(0.05)
+            ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.05)
             : Colors.white,
       ),
       child: RadioListTile<String?>(

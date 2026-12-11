@@ -198,7 +198,7 @@ class LineNotifyService {
         try {
           DateTime created = DateTime.parse(order.date);
           displayDate = "${created.month} / ${created.day}";
-        } catch (e, stackTrace) {
+        } catch (e) {
           print(e);
         }
 

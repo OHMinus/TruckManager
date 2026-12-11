@@ -162,7 +162,7 @@ class FirestoreService {
           return OrderCapsule.fromJson(data);
         }).toList();
       });
-    } catch (e, stackTrace) {
+    } catch (e) {
       print('🔥 Firestore Stream Error: $e');
       return Stream.value([]);
     }
@@ -192,7 +192,7 @@ class FirestoreService {
       if (doc.exists && doc.data() != null) {
         return _normalizeDocData(doc.id, doc.data()!);
       }
-    } catch (e, stackTrace) {
+    } catch (e) {
       print('🔥 Firestore GetOrder Error: $e');
     }
     return null;
@@ -1259,7 +1259,7 @@ class FirestoreService {
           reasons.add('日付一致');
         } else if (dayDiff <= 3) {
           score += 20;
-          reasons.add('日付近接(${dayDiff}日差)');
+          reasons.add('日付近接($dayDiff日差)');
         }
       }
       if (depDate != null &&
