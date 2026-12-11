@@ -199,8 +199,8 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     try {
       final XFile? image = await _picker.pickImage(
         source: source,
-        maxWidth: 1200,
-        imageQuality: 75,
+        maxWidth: 1600,
+        imageQuality: 85,
       );
       if (image == null) return;
 
@@ -495,6 +495,81 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (_editingOrderId == null) ...[
+                Card(
+                  elevation: 0,
+                  color: Colors.orange.shade50,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(color: Colors.orange.shade200),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12.0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.content_cut_rounded,
+                              color: Colors.orange.shade800,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '給油などの利用履歴に複数件が写っていますか？',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13.5,
+                                  color: Colors.orange.shade900,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '1枚の利用履歴スクショから個別の領収書に自動分割して登録できます。',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: Colors.grey[800],
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: OutlinedButton.icon(
+                            onPressed: busy
+                                ? null
+                                : () {
+                                    final params = <String, String>{};
+                                    final oid =
+                                        (_selectedTruckOrderId ?? '').trim();
+                                    if (oid.isNotEmpty) {
+                                      params['orderId'] = oid;
+                                    }
+                                    final d = _dateController.text.trim();
+                                    if (d.isNotEmpty) {
+                                      params['date'] = d;
+                                    }
+                                    final uri = Uri(
+                                      path: '/usage-history-upload',
+                                      queryParameters:
+                                          params.isEmpty ? null : params,
+                                    );
+                                    context.pushReplacement(uri.toString());
+                                  },
+                            icon: const Icon(Icons.content_cut_rounded, size: 17),
+                            label: const Text('利用履歴を分割して領収書登録'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
               _buildImageSection(busy),
               const SizedBox(height: 16),
               _buildFormSection(busy),

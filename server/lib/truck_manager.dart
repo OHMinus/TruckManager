@@ -122,24 +122,38 @@ class AppService {
               ShiftCapsule shift;
               try {
                 print("${invoice.invoiceDate}に対応するシフトを取得中...");
-                DateTime date = DateTime.parse(invoice.invoiceDate);
-                ShiftCapsule? shiftNullable =
-                    await _spreadsheet.retriveTruckData(date);
-                if (shiftNullable == null) {
-                  print("シフトを取得できませんでした。一日前で検索します。");
-                  date = date.subtract(const Duration(days: 1));
-                  ShiftCapsule? shiftNullable =
-                      await _spreadsheet.retriveTruckData(date);
-                  if (shiftNullable == null) {
-                    GASNotifyService.notifyErrorToGas("""
+                final parsedDate = DateTime.tryParse(invoice.invoiceDate);
+                ShiftCapsule? shiftNullable;
+                if (parsedDate == null) {
+                  GASNotifyService.notifyErrorToGas("""
                       Non Faital Error From SpreadSheetService via App Service: 
-                      対応するシフトが得られませんでした。
+                      日付が不正または空のためシフトを取得できませんでした。
                       日付: ${invoice.invoiceDate}
-                      やったこと : 発行日当日及び前日のシフト確認
-                      打開策 :
                       """
-                        .trim());
-                    shiftNullable = ShiftCapsule(
+                      .trim());
+                } else {
+                  shiftNullable =
+                      await _spreadsheet.retriveTruckData(parsedDate);
+                  if (shiftNullable == null) {
+                    print("シフトを取得できませんでした。一日前で検索します。");
+                    final prevDate =
+                        parsedDate.subtract(const Duration(days: 1));
+                    shiftNullable =
+                        await _spreadsheet.retriveTruckData(prevDate);
+                    if (shiftNullable == null) {
+                      GASNotifyService.notifyErrorToGas("""
+                        Non Faital Error From SpreadSheetService via App Service: 
+                        対応するシフトが得られませんでした。
+                        日付: ${invoice.invoiceDate}
+                        やったこと : 発行日当日及び前日のシフト確認
+                        打開策 :
+                        """
+                          .trim());
+                    }
+                  }
+                }
+                shift = shiftNullable ??
+                    ShiftCapsule(
                       client: '',
                       date: DateTime.now().toIso8601String(),
                       eventName: '対応した行事がわかりません',
@@ -147,9 +161,6 @@ class AppService {
                       reserver: '予約者が不明です',
                       id: '404',
                     );
-                  }
-                }
-                shift = shiftNullable!;
               } catch (e, t) {
                 GASNotifyService.notifyErrorToGas("faital error : $e \n $t");
                 shift = ShiftCapsule(

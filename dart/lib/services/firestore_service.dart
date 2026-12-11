@@ -168,6 +168,24 @@ class FirestoreService {
     }
   }
 
+  Stream<List<OrderRecord>> getOrderRecordsStream() {
+    try {
+      return _firestore.collection('orders').snapshots().map((snapshot) {
+        return snapshot.docs.map((doc) {
+          final data = _normalizeDocData(doc.id, doc.data());
+          return OrderRecord(
+            id: doc.id,
+            capsule: OrderCapsule.fromJson(data),
+            raw: data,
+          );
+        }).toList();
+      });
+    } catch (e) {
+      print('🔥 Firestore Record Stream Error: $e');
+      return Stream.value([]);
+    }
+  }
+
   Future<Map<String, dynamic>?> getOrderById(String id) async {
     try {
       final doc = await _firestore.collection('orders').doc(id).get();
@@ -232,6 +250,18 @@ class FirestoreService {
 
   /// 請求書の日時から関連するトラック予約候補を近い順に推測する
   List<TruckOrderCandidate> findCandidateTruckOrders(
+    DateTime targetDate,
+    List<OrderRecord> truckOrders, {
+    int maxDayDiff = 7,
+  }) =>
+      rankCandidateTruckOrders(
+        targetDate,
+        truckOrders,
+        maxDayDiff: maxDayDiff,
+      );
+
+  /// 請求書・領収書の日時から関連するトラック予約候補を近い順に推測する（Firebase非依存の静的ヘルパー）
+  static List<TruckOrderCandidate> rankCandidateTruckOrders(
     DateTime targetDate,
     List<OrderRecord> truckOrders, {
     int maxDayDiff = 7,
@@ -310,6 +340,7 @@ class FirestoreService {
     String previousParentOrderId = '',
     String? invoiceImageBase64,
     String? imageUrl,
+    String? memo,
   }) async {
     final isNew = existingOrderId == null || existingOrderId.trim().isEmpty;
     final docRef = isNew
@@ -363,6 +394,7 @@ class FirestoreService {
       if (invoiceImageBase64 != null && invoiceImageBase64.isNotEmpty)
         'invoiceImageBase64': invoiceImageBase64,
       if (imageUrl != null && imageUrl.isNotEmpty) 'imageUrl': imageUrl,
+      if (memo != null && memo.trim().isNotEmpty) 'memo': memo.trim(),
       // トラックカプセルの領収書スキーマに準拠させる
       if (isPaid) ...{
         if (effectiveDate.isNotEmpty) 'receiptDate': effectiveDate,

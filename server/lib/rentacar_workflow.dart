@@ -144,7 +144,7 @@ class RentACarWorkflow {
           if (shiftNullable == null) {
             print("シフトを取得できませんでした。一日前で検索します。");
             date = date.subtract(const Duration(days: 1));
-            ShiftCapsule? shiftNullable =
+            shiftNullable =
                 await _spreadsheet.retriveTruckData(date);
             if (shiftNullable == null) {
               GASNotifyService.notifyErrorToGas("""

@@ -3,10 +3,12 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:go_router/go_router.dart';
 import 'pages/calendar_page.dart';
 import 'pages/detail_page.dart';
+import 'pages/event_billing_page.dart';
 import 'pages/invoice_uploader.dart';
 import 'pages/passbook_uploader.dart';
 import 'pages/payment_history_page.dart';
 import 'pages/truck_order_form.dart';
+import 'pages/usage_history_splitter_page.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 
@@ -86,9 +88,29 @@ final GoRouter _router = GoRouter(
           },
         ),
         GoRoute(
+          path: 'usage-history-upload',
+          builder: (BuildContext context, GoRouterState state) {
+            return UsageHistorySplitterPage(
+              initialOrderId: state.uri.queryParameters['orderId'],
+              initialDate: state.uri.queryParameters['date'],
+            );
+          },
+        ),
+        GoRoute(
           path: 'payment-history',
           builder: (BuildContext context, GoRouterState state) {
             return const PaymentHistoryPage();
+          },
+        ),
+        GoRoute(
+          path: 'event-billing',
+          builder: (BuildContext context, GoRouterState state) {
+            return EventBillingPage(
+              initialEventName: state.uri.queryParameters['event'],
+              initialStartDate: state.uri.queryParameters['start'],
+              initialEndDate: state.uri.queryParameters['end'],
+              initialPreset: state.uri.queryParameters['preset'],
+            );
           },
         ),
       ],
@@ -101,11 +123,47 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF4F46E5),
+      brightness: Brightness.light,
+    );
     return MaterialApp.router(
-      title: 'Order Manager',
+      title: 'TruckManager',
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
+        colorScheme: colorScheme,
         useMaterial3: true,
+        scaffoldBackgroundColor: const Color(0xFFF5F7FB),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Colors.white,
+          foregroundColor: Color(0xFF0F172A),
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          scrolledUnderElevation: 1,
+        ),
+        cardTheme: CardThemeData(
+          elevation: 0,
+          color: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: const Color(0xFFF8FAFC),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: Color(0xFF4F46E5), width: 1.5),
+          ),
+        ),
       ),
       routerConfig: _router,
     );

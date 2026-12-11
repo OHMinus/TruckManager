@@ -93,4 +93,169 @@ class WatermarkService {
     }
     return byteData.buffer.asUint8List();
   }
+
+  /// 正規化座標 [0..1] で画像を切り抜き、PNG バイト列として返す
+  Future<Uint8List> cropImage({
+    required Uint8List imageBytes,
+    required Rect normalizedRect,
+    int? maxWidth,
+  }) async {
+    final ui.Codec codec = await ui.instantiateImageCodec(imageBytes);
+    ui.Image? original;
+    ui.Image? cropped;
+    try {
+      final frame = await codec.getNextFrame();
+      original = frame.image;
+
+      final int imgW = original.width;
+      final int imgH = original.height;
+
+      final double normLeft = normalizedRect.left.clamp(0.0, 1.0);
+      final double normTop = normalizedRect.top.clamp(0.0, 1.0);
+      final double normRight = normalizedRect.right.clamp(0.0, 1.0);
+      final double normBottom = normalizedRect.bottom.clamp(0.0, 1.0);
+
+      final double srcLeft = (normLeft * imgW).clamp(0.0, (imgW - 1).toDouble());
+      final double srcTop = (normTop * imgH).clamp(0.0, (imgH - 1).toDouble());
+      final double srcRight =
+          (normRight * imgW).clamp(srcLeft + 1.0, imgW.toDouble());
+      final double srcBottom =
+          (normBottom * imgH).clamp(srcTop + 1.0, imgH.toDouble());
+
+      final double srcW = (srcRight - srcLeft).clamp(1.0, imgW.toDouble());
+      final double srcH = (srcBottom - srcTop).clamp(1.0, imgH.toDouble());
+
+      int dstW = srcW.round().clamp(1, imgW);
+      int dstH = srcH.round().clamp(1, imgH);
+      if (maxWidth != null && dstW > maxWidth && maxWidth > 0) {
+        final double scale = maxWidth / dstW;
+        dstW = maxWidth;
+        dstH = (dstH * scale).round().clamp(1, imgH);
+      }
+
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(
+        recorder,
+        Rect.fromLTWH(0, 0, dstW.toDouble(), dstH.toDouble()),
+      );
+      canvas.drawImageRect(
+        original,
+        Rect.fromLTWH(srcLeft, srcTop, srcW, srcH),
+        Rect.fromLTWH(0, 0, dstW.toDouble(), dstH.toDouble()),
+        Paint()..filterQuality = FilterQuality.high,
+      );
+
+      final picture = recorder.endRecording();
+      cropped = await picture.toImage(dstW, dstH);
+      final ByteData? byteData =
+          await cropped.toByteData(format: ui.ImageByteFormat.png);
+      return byteData?.buffer.asUint8List() ?? imageBytes;
+    } finally {
+      cropped?.dispose();
+      original?.dispose();
+      codec.dispose();
+    }
+  }
+
+  /// 必要に応じて切り抜き・リサイズした画像の下部に、領収書情報フッターを付けて PNG で返す
+  Future<Uint8List> buildReceiptImage({
+    required Uint8List imageBytes,
+    required List<String> lines,
+    Rect? normalizedCropRect,
+    int maxWidth = 1000,
+  }) async {
+    final visibleLines =
+        lines.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+
+    final Uint8List baseBytes = normalizedCropRect != null
+        ? await cropImage(
+            imageBytes: imageBytes,
+            normalizedRect: normalizedCropRect,
+            maxWidth: maxWidth,
+          )
+        : await cropImage(
+            imageBytes: imageBytes,
+            normalizedRect: const Rect.fromLTWH(0, 0, 1, 1),
+            maxWidth: maxWidth,
+          );
+
+    if (visibleLines.isEmpty) {
+      return baseBytes;
+    }
+
+    final ui.Codec codec = await ui.instantiateImageCodec(baseBytes);
+    ui.Image? baseImage;
+    ui.Image? combined;
+    try {
+      final frame = await codec.getNextFrame();
+      baseImage = frame.image;
+
+      final int imgW = baseImage.width;
+      final int imgH = baseImage.height;
+
+      final double fontSize = (imgW * 0.026).clamp(13.0, 26.0);
+      final double hPad = (fontSize * 0.9).clamp(12.0, 24.0);
+      final double vPad = (fontSize * 0.75).clamp(10.0, 20.0);
+
+      final textPainter = TextPainter(
+        text: TextSpan(
+          text: visibleLines.join('\n'),
+          style: TextStyle(
+            color: const Color(0xFF0F172A),
+            fontSize: fontSize,
+            fontWeight: FontWeight.w600,
+            height: 1.4,
+          ),
+        ),
+        textDirection: ui.TextDirection.ltr,
+        textAlign: TextAlign.left,
+      );
+
+      final double maxTextWidth =
+          (imgW - hPad * 2).clamp(100.0, imgW.toDouble());
+      textPainter.layout(maxWidth: maxTextWidth);
+
+      final int footerH = (textPainter.height + vPad * 2).ceil();
+      final int totalH = imgH + footerH;
+
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(
+        recorder,
+        Rect.fromLTWH(0, 0, imgW.toDouble(), totalH.toDouble()),
+      );
+
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, imgW.toDouble(), totalH.toDouble()),
+        Paint()..color = Colors.white,
+      );
+      canvas.drawImage(baseImage, Offset.zero, Paint());
+
+      canvas.drawRect(
+        Rect.fromLTWH(0, imgH.toDouble(), imgW.toDouble(), footerH.toDouble()),
+        Paint()..color = const Color(0xFFF8FAFC),
+      );
+      canvas.drawLine(
+        Offset(0, imgH.toDouble()),
+        Offset(imgW.toDouble(), imgH.toDouble()),
+        Paint()
+          ..color = const Color(0xFFCBD5E1)
+          ..strokeWidth = 2.0,
+      );
+
+      textPainter.paint(
+        canvas,
+        Offset(hPad, imgH.toDouble() + vPad),
+      );
+
+      final picture = recorder.endRecording();
+      combined = await picture.toImage(imgW, totalH);
+      final ByteData? byteData =
+          await combined.toByteData(format: ui.ImageByteFormat.png);
+      return byteData?.buffer.asUint8List() ?? baseBytes;
+    } finally {
+      combined?.dispose();
+      baseImage?.dispose();
+      codec.dispose();
+    }
+  }
 }

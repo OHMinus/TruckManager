@@ -225,8 +225,8 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     try {
       final XFile? image = await _picker.pickImage(
         source: source,
-        maxWidth: 1200,
-        imageQuality: 75,
+        maxWidth: 1600,
+        imageQuality: 85,
       );
       if (image == null) return;
 
@@ -274,9 +274,7 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
 
     setState(() {
       if (extracted.invoiceDate.isNotEmpty) {
-        if (_selectedState == model.State.paid) {
-          _receiptDateController.text = extracted.invoiceDate;
-        }
+        _receiptDateController.text = extracted.invoiceDate;
         if (_editingOrderId == null) {
           _dateController.text = extracted.invoiceDate;
         }

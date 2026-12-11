@@ -1,9 +1,231 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:cross_file/cross_file.dart';
 import 'package:shared/capsules.dart';
+class NormalizedCropRect {
+  final double top;
+  final double left;
+  final double bottom;
+  final double right;
+
+  const NormalizedCropRect({
+    required this.top,
+    required this.left,
+    required this.bottom,
+    required this.right,
+  });
+
+  static double? _toDouble(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) return double.tryParse(value.trim());
+    return null;
+  }
+
+  static NormalizedCropRect? fromBox2d(dynamic rawBox) {
+    if (rawBox is! List || rawBox.length < 4) return null;
+    final parsed = <double>[];
+    for (var i = 0; i < 4; i++) {
+      final v = _toDouble(rawBox[i]);
+      if (v == null || v.isNaN || v.isInfinite) return null;
+      parsed.add(v);
+    }
+
+    final isAlreadyNormalized = parsed.every((v) => v >= 0.0 && v <= 1.0);
+    final scale = isAlreadyNormalized ? 1.0 : 1000.0;
+
+    double top = (parsed[0] / scale).clamp(0.0, 1.0);
+    double left = (parsed[1] / scale).clamp(0.0, 1.0);
+    double bottom = (parsed[2] / scale).clamp(0.0, 1.0);
+    double right = (parsed[3] / scale).clamp(0.0, 1.0);
+
+    if (bottom <= top + 0.02 || right <= left + 0.05) {
+      return null;
+    }
+
+    top = (top - 0.006).clamp(0.0, 1.0);
+    bottom = (bottom + 0.006).clamp(0.0, 1.0);
+
+    if (left < 0.08 && right > 0.92) {
+      left = 0.0;
+      right = 1.0;
+    }
+
+    return NormalizedCropRect(
+      top: top,
+      left: left,
+      bottom: bottom,
+      right: right,
+    );
+  }
+}
+
+class UsageHistoryEntry {
+  final String date;
+  final int amount;
+  final String company;
+  final String category;
+  final String detail;
+  final String memo;
+  final String objectName;
+  final NormalizedCropRect? cropRect;
+
+  const UsageHistoryEntry({
+    required this.date,
+    required this.amount,
+    this.company = '',
+    this.category = '',
+    this.detail = '',
+    this.memo = '',
+    this.objectName = '',
+    this.cropRect,
+  });
+
+  static String buildDefaultObjectName({
+    required String company,
+    required String category,
+    required String detail,
+  }) {
+    final comp = company.trim();
+    final cat = category.trim();
+    final det = detail.trim();
+
+    final baseParts = <String>[
+      if (comp.isNotEmpty) comp,
+      if (cat.isNotEmpty) cat,
+    ];
+    final base = baseParts.join(' ');
+    if (base.isNotEmpty && det.isNotEmpty) {
+      return '$base（$det）';
+    }
+    if (base.isNotEmpty) {
+      return base;
+    }
+    if (det.isNotEmpty) {
+      return det;
+    }
+    return '領収書';
+  }
+
+  static String _normalizeUsageDate(String raw, {int? contextYear}) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+
+    final fullMatch =
+        RegExp(r'(\d{4})[年/\-.](\d{1,2})[月/\-.](\d{1,2})').firstMatch(trimmed);
+    if (fullMatch != null) {
+      final y = fullMatch.group(1)!;
+      final m = fullMatch.group(2)!.padLeft(2, '0');
+      final d = fullMatch.group(3)!.padLeft(2, '0');
+      return '$y-$m-$d';
+    }
+
+    final iso = DateTime.tryParse(trimmed);
+    if (iso != null) {
+      final m = iso.month.toString().padLeft(2, '0');
+      final d = iso.day.toString().padLeft(2, '0');
+      return '${iso.year}-$m-$d';
+    }
+
+    final monthDayMatch =
+        RegExp(r'(\d{1,2})[月/\-.](\d{1,2})').firstMatch(trimmed);
+    if (monthDayMatch != null) {
+      final y = (contextYear ?? DateTime.now().year).toString();
+      final m = monthDayMatch.group(1)!.padLeft(2, '0');
+      final d = monthDayMatch.group(2)!.padLeft(2, '0');
+      return '$y-$m-$d';
+    }
+
+    return trimmed;
+  }
+
+  factory UsageHistoryEntry.fromJson(
+    Map<String, dynamic> json, {
+    int? contextYear,
+    String contextServiceName = '',
+  }) {
+    final rawCompany = (json['company']?.toString() ?? '').trim();
+    final company =
+        rawCompany.isNotEmpty ? rawCompany : contextServiceName.trim();
+    final category = (json['category']?.toString() ?? '').trim();
+    final detail = (json['detail']?.toString() ?? '').trim();
+    final memo = (json['memo']?.toString() ?? '').trim();
+    final rawObjectName = (json['objectName']?.toString() ?? '').trim();
+    final objectName = rawObjectName.isNotEmpty
+        ? rawObjectName
+        : buildDefaultObjectName(
+            company: company,
+            category: category,
+            detail: detail,
+          );
+
+    return UsageHistoryEntry(
+      date: _normalizeUsageDate(
+        json['date']?.toString() ?? '',
+        contextYear: contextYear,
+      ),
+      amount: PassbookEntry._normalizeIntValue(json['amount']),
+      company: company,
+      category: category,
+      detail: detail,
+      memo: memo,
+      objectName: objectName,
+      cropRect: NormalizedCropRect.fromBox2d(json['box_2d'] ?? json['bbox']),
+    );
+  }
+}
+
+class UsageHistoryExtractionResult {
+  final int? contextYear;
+  final int? contextMonth;
+  final String serviceName;
+  final List<UsageHistoryEntry> entries;
+
+  const UsageHistoryExtractionResult({
+    this.contextYear,
+    this.contextMonth,
+    this.serviceName = '',
+    this.entries = const [],
+  });
+
+  static int? _parseOptionalInt(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is num) return raw.toInt();
+    final cleaned = raw.toString().replaceAll(RegExp(r'[^0-9]'), '');
+    if (cleaned.isEmpty) return null;
+    return int.tryParse(cleaned);
+  }
+
+  factory UsageHistoryExtractionResult.fromJson(
+    Map<String, dynamic> json, {
+    int? fallbackYear,
+  }) {
+    final contextYear = _parseOptionalInt(json['contextYear']) ?? fallbackYear;
+    final contextMonth = _parseOptionalInt(json['contextMonth']);
+    final serviceName = (json['serviceName']?.toString() ?? '').trim();
+    final rawEntries = json['entries'] as List<dynamic>? ?? const [];
+
+    final entries = rawEntries
+        .whereType<Map>()
+        .map((e) => UsageHistoryEntry.fromJson(
+              Map<String, dynamic>.from(e),
+              contextYear: contextYear,
+              contextServiceName: serviceName,
+            ))
+        .where((e) => e.amount > 0)
+        .toList();
+
+    return UsageHistoryExtractionResult(
+      contextYear: contextYear,
+      contextMonth: contextMonth,
+      serviceName: serviceName,
+      entries: entries,
+    );
+  }
+}
+
 class PassbookEntry {
   String date;
   int amount;
@@ -144,11 +366,16 @@ class AiService {
           if (response.statusCode == 200) {
             break;
           }
-          if ((response.statusCode == 503 || response.statusCode == 504) &&
+          if ((response.statusCode == 404 ||
+                  response.statusCode == 429 ||
+                  response.statusCode == 503 ||
+                  response.statusCode == 504) &&
               i + 1 < _models.length) {
             print(
                 "Gemini API ($modelName) returned ${response.statusCode}; retrying with ${_models[i + 1]}...");
-            await Future.delayed(Duration(seconds: i + 1));
+            if (response.statusCode != 404) {
+              await Future.delayed(Duration(seconds: i + 1));
+            }
             continue;
           }
           break;
@@ -204,6 +431,7 @@ class AiService {
   Future<InvoiceCapsule?> extractInvoiceData(XFile imageFile) async {
     final imageBytes = await imageFile.readAsBytes();
     final imageBase64 = base64Encode(imageBytes);
+    final mimeType = _detectImageMimeType(imageBytes, imageFile.name);
 
     final requestBody = {
       "contents": [
@@ -211,11 +439,11 @@ class AiService {
           "parts": [
             {
               "text":
-                  "このレシート、領収書、または請求書のスクリーンショットから、日付(invoiceDate)、合計金額(totalAmount)、発行会社/店舗名(myCompany)、宛先/クライアント名(clientName)、請求書番号(invoiceNumber)を抽出してください。日付はYYYY-MM-DD形式、金額はカンマや通貨記号なしの整数値（不明な場合は0）、不明な文字列項目は空文字\"\"にしてください。結果を以下のJSON形式で返してください。JSON以外のテキストは含めないでください。\n\n```json\n{\n  \"invoiceDate\": \"YYYY-MM-DD\",\n  \"totalAmount\": 0,\n  \"myCompany\": \"発行会社\",\n  \"clientName\": \"\",\n  \"invoiceNumber\": \"\"\n}\n```"
+                  "これはトラック・レンタカー等のレシート、領収書、または請求書の画像・スクリーンショットです。以下の項目を読み取り、JSON形式で返してください。JSON以外のテキストは含めないでください。\n\n重要ルール:\n- invoiceDate: 発行日・領収日・利用日・出発日を優先し、和暦は西暦に変換して YYYY-MM-DD 形式にしてください（支払期限・印刷日は使わないでください）。不明な場合は空文字 \"\"。\n- totalAmount: 小計・税抜金額・消費税額・お預り・お釣りではなく、最終的な税込合計金額（「お支払い総合計」「ご請求金額」「領収金額」「合計」など）をカンマや通貨記号なしの整数値で返してください（不明な場合は 0）。\n- myCompany: 発行会社・店舗名（例: ニッポンレンタカー、ENEOS）。不明な場合は \"\"。\n- clientName: 宛先・クライアント名。不明な場合は \"\"。\n- invoiceNumber: 請求書番号・伝票番号。不明な場合は \"\"。\n- relatedOrderId: 予約番号・契約番号・貸渡番号。不明な場合は \"\"。\n\n```json\n{\n  \"invoiceDate\": \"YYYY-MM-DD\",\n  \"totalAmount\": 0,\n  \"myCompany\": \"\",\n  \"clientName\": \"\",\n  \"invoiceNumber\": \"\",\n  \"relatedOrderId\": \"\"\n}\n```"
             },
             {
               "inline_data": {
-                "mime_type": _getMimeType(imageFile.name),
+                "mime_type": mimeType,
                 "data": imageBase64
               }
             }
@@ -230,14 +458,66 @@ class AiService {
     final jsonMap = await _callGeminiJson(requestBody);
     if (jsonMap == null) return null;
 
+    final rawDate = _cleanStringValue(jsonMap['invoiceDate']);
+    var normalizedDate = InvoiceCapsule.normalizePdfDate(rawDate);
+    if (normalizedDate.isEmpty && rawDate.isNotEmpty) {
+      normalizedDate = PassbookEntry._normalizeDateString(rawDate);
+    }
+
+    jsonMap['invoiceDate'] = normalizedDate;
     jsonMap['totalAmount'] = _normalizeTotalAmount(jsonMap['totalAmount']);
+    jsonMap['myCompany'] = _cleanStringValue(jsonMap['myCompany']);
+    jsonMap['clientName'] = _cleanStringValue(jsonMap['clientName']);
+    jsonMap['invoiceNumber'] = _cleanStringValue(jsonMap['invoiceNumber']);
+    jsonMap['relatedOrderId'] = _cleanStringValue(jsonMap['relatedOrderId']);
     return InvoiceCapsule.fromJson(jsonMap);
+  }
+
+  /// 利用履歴スクリーンショットから個別の利用明細と切り抜き領域 (box_2d) を抽出する
+  Future<UsageHistoryExtractionResult?> extractUsageHistoryEntries(
+    XFile imageFile, {
+    int? fallbackYear,
+  }) async {
+    final imageBytes = await imageFile.readAsBytes();
+    final imageBase64 = base64Encode(imageBytes);
+    final mimeType = _detectImageMimeType(imageBytes, imageFile.name);
+
+    final requestBody = {
+      "contents": [
+        {
+          "parts": [
+            {
+              "text":
+                  "これはアプリやWebの「利用履歴」画面（例: ENEOSアプリの給油履歴など）のスクリーンショットです。\n画面上部の年・月ヘッダー（例: 2026年 12月）から年(contextYear)・月(contextMonth)およびアプリ/店舗名(serviceName)を読み取り、下部に並んでいる個別の取引行だけを上から順にすべて抽出して、1件ずつの領収書データに分割してください。\n\n重要ルール:\n- 「ご利用額合計」「給油平均単価」「ご利用回数」などの月間サマリー・集計カードは絶対に含めず、個別の取引行のみを抽出してください。\n- 同じ日付・同じ会社名の取引が複数あっても、それぞれ別の要素としてすべて出力してください。\n- 画面最下部などで一部が途切れて見えている行も、日付と金額が確認できれば抽出してください。\n- 各行の日付(date)は、ヘッダーの年と各行の月日を組み合わせて必ず西暦 YYYY-MM-DD 形式にしてください。\n- 金額(amount)はカンマや「円」を除いた正の整数値にしてください。\n- company には店舗・会社名（例: ENEOS）、category には種別（例: 給油、洗車、その他）、detail には明細（例: 軽油 / 4.39L）、memo にはクーポンや補足（例: 5円/Lアプリ限定クーポン、なければ空文字\"\"）を入れてください。\n- box_2d には、その1件の取引行全体（種別・日付・金額・店舗名・内訳を含むブロック）をぴったり囲む正規化バウンディングボックス [ymin, xmin, ymax, xmax] を 0〜1000 の整数で必ず出力してください（上端 ymin=0、左端 xmin=0、下端 ymax=1000、右端 xmax=1000）。\n- JSON以外のテキストは出力しないでください。\n\n{\n  \"contextYear\": 2026,\n  \"contextMonth\": 12,\n  \"serviceName\": \"ENEOS\",\n  \"entries\": [\n    {\n      \"date\": \"2026-12-05\",\n      \"amount\": 663,\n      \"company\": \"ENEOS\",\n      \"category\": \"給油\",\n      \"detail\": \"軽油 / 4.39L\",\n      \"memo\": \"5円/Lアプリ限定クーポン\",\n      \"box_2d\": [595, 0, 812, 1000]\n    }\n  ]\n}"
+            },
+            {
+              "inline_data": {
+                "mime_type": mimeType,
+                "data": imageBase64
+              }
+            }
+          ]
+        }
+      ],
+      "generationConfig": {
+        "responseMimeType": "application/json",
+      }
+    };
+
+    final jsonMap = await _callGeminiJson(requestBody);
+    if (jsonMap == null) return null;
+
+    return UsageHistoryExtractionResult.fromJson(
+      jsonMap,
+      fallbackYear: fallbackYear,
+    );
   }
 
   /// 通帳の写真・スクリーンショットから取引明細をすべて抽出する
   Future<List<PassbookEntry>?> extractPassbookEntries(XFile imageFile) async {
     final imageBytes = await imageFile.readAsBytes();
     final imageBase64 = base64Encode(imageBytes);
+    final mimeType = _detectImageMimeType(imageBytes, imageFile.name);
 
     final requestBody = {
       "contents": [
@@ -249,7 +529,7 @@ class AiService {
             },
             {
               "inline_data": {
-                "mime_type": _getMimeType(imageFile.name),
+                "mime_type": mimeType,
                 "data": imageBase64
               }
             }
@@ -343,6 +623,17 @@ ${jsonEncode(ordersJson)}
         .toList();
   }
 
+  String _cleanStringValue(dynamic raw) {
+    if (raw == null) return '';
+    final trimmed = raw.toString().trim();
+    if (trimmed.isEmpty ||
+        trimmed == '不明' ||
+        trimmed.toLowerCase() == 'null') {
+      return '';
+    }
+    return trimmed;
+  }
+
   int _normalizeTotalAmount(dynamic rawAmount) {
     if (rawAmount is num) {
       return rawAmount.toInt();
@@ -352,6 +643,56 @@ ${jsonEncode(ordersJson)}
       return int.tryParse(cleaned) ?? 0;
     }
     return 0;
+  }
+
+  String _detectImageMimeType(Uint8List bytes, String fileName) {
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return 'image/png';
+    }
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xFF &&
+        bytes[1] == 0xD8 &&
+        bytes[2] == 0xFF) {
+      return 'image/jpeg';
+    }
+    if (bytes.length >= 6 &&
+        bytes[0] == 0x47 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46) {
+      return 'image/gif';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'image/webp';
+    }
+    if (bytes.length >= 12 &&
+        bytes[4] == 0x66 &&
+        bytes[5] == 0x74 &&
+        bytes[6] == 0x79 &&
+        bytes[7] == 0x70) {
+      final brand = String.fromCharCodes(bytes.sublist(8, 12)).toLowerCase();
+      if (brand == 'heic' ||
+          brand == 'heix' ||
+          brand == 'hevc' ||
+          brand == 'hevx') {
+        return 'image/heic';
+      }
+      if (brand == 'mif1' || brand == 'msf1' || brand == 'heif') {
+        return 'image/heif';
+      }
+    }
+    return _getMimeType(fileName);
   }
 
   String _getMimeType(String path) {

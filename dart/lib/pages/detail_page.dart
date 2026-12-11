@@ -2197,24 +2197,44 @@ class _DetailPageState extends State<DetailPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                const Expanded(
-                  child: Text(
-                    '関連する請求書',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
+                const Text(
+                  '関連する請求書',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                 ),
-                TextButton.icon(
-                  onPressed: () async {
-                    final result =
-                        await context.push('/upload?orderId=$targetOrderId');
-                    if (result == true && mounted) {
-                      _reload();
-                    }
-                  },
-                  icon: const Icon(Icons.add_a_photo, size: 18),
-                  label: const Text('請求書を追加'),
+                Wrap(
+                  spacing: 4,
+                  children: [
+                    TextButton.icon(
+                      onPressed: () async {
+                        final dateParam = Uri.encodeComponent(order.date);
+                        final result = await context.push(
+                          '/usage-history-upload?orderId=$targetOrderId&date=$dateParam',
+                        );
+                        if (result != null && mounted) {
+                          _reload();
+                        }
+                      },
+                      icon: const Icon(Icons.content_cut_rounded, size: 18),
+                      label: const Text('履歴を分割'),
+                    ),
+                    TextButton.icon(
+                      onPressed: () async {
+                        final result =
+                            await context.push('/upload?orderId=$targetOrderId');
+                        if (result != null && mounted) {
+                          _reload();
+                        }
+                      },
+                      icon: const Icon(Icons.add_a_photo, size: 18),
+                      label: const Text('請求書を追加'),
+                    ),
+                  ],
                 ),
               ],
             ),
