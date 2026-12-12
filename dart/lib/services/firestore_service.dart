@@ -45,6 +45,54 @@ class DuplicateOrderCandidate {
   });
 }
 
+class _ParsedDateTime {
+  final int year;
+  final int month;
+  final int day;
+  final bool hasTime;
+  final int hour;
+  final int minute;
+  final int second;
+  final bool isUtc;
+
+  const _ParsedDateTime({
+    required this.year,
+    required this.month,
+    required this.day,
+    required this.hasTime,
+    this.hour = 0,
+    this.minute = 0,
+    this.second = 0,
+    this.isUtc = false,
+  });
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other is _ParsedDateTime &&
+            other.year == year &&
+            other.month == month &&
+            other.day == day &&
+            other.hasTime == hasTime &&
+            other.hour == hour &&
+            other.minute == minute &&
+            other.second == second &&
+            other.isUtc == isUtc);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        year,
+        month,
+        day,
+        hasTime,
+        hour,
+        minute,
+        second,
+        isUtc,
+      );
+}
+
 class FirestoreService {
   static const String ordersCollection = 'orders';
   static const String invoicesCollection = 'invoices';
@@ -1607,12 +1655,153 @@ class FirestoreService {
     return true;
   }
 
-  /// 同一オーダーの重複エントリ候補を検出し、スコア順で返す
+  static _ParsedDateTime? _parseExactDateTime(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+
+    if (RegExp(r'(?:Z|[+-]\d{2}:?\d{2})$', caseSensitive: false)
+        .hasMatch(trimmed)) {
+      final dt = DateTime.tryParse(trimmed);
+      if (dt == null) return null;
+      final utc = dt.toUtc();
+      return _ParsedDateTime(
+        year: utc.year,
+        month: utc.month,
+        day: utc.day,
+        hasTime: true,
+        hour: utc.hour,
+        minute: utc.minute,
+        second: utc.second,
+        isUtc: true,
+      );
+    }
+
+    final match = RegExp(
+      r'^(\d{4})[年/\-.](\d{1,2})[月/\-.](\d{1,2})日?(?:(?:[T\s]+)(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?$',
+    ).firstMatch(trimmed);
+    if (match == null) return null;
+
+    final year = int.tryParse(match.group(1)!);
+    final month = int.tryParse(match.group(2)!);
+    final day = int.tryParse(match.group(3)!);
+    if (year == null || month == null || day == null) return null;
+
+    final dateCheck = DateTime.utc(year, month, day);
+    if (dateCheck.year != year ||
+        dateCheck.month != month ||
+        dateCheck.day != day) {
+      return null;
+    }
+
+    final hourStr = match.group(4);
+    final minuteStr = match.group(5);
+    if (hourStr == null || minuteStr == null) {
+      return _ParsedDateTime(
+        year: year,
+        month: month,
+        day: day,
+        hasTime: false,
+      );
+    }
+
+    final hour = int.tryParse(hourStr);
+    final minute = int.tryParse(minuteStr);
+    final second = match.group(6) != null ? int.tryParse(match.group(6)!) : 0;
+    if (hour == null ||
+        minute == null ||
+        second == null ||
+        hour < 0 ||
+        hour > 23 ||
+        minute < 0 ||
+        minute > 59 ||
+        second < 0 ||
+        second > 59) {
+      return null;
+    }
+
+    return _ParsedDateTime(
+      year: year,
+      month: month,
+      day: day,
+      hasTime: true,
+      hour: hour,
+      minute: minute,
+      second: second,
+    );
+  }
+
+  static bool _hasExactSameDateTimeFields({
+    required String? aDate,
+    required String? bDate,
+    String? aDeparture,
+    String? bDeparture,
+    String? aReturn,
+    String? bReturn,
+  }) {
+    final parsedA = _parseExactDateTime(aDate);
+    final parsedB = _parseExactDateTime(bDate);
+    if (parsedA == null || parsedB == null || parsedA != parsedB) {
+      return false;
+    }
+
+    bool matchesOptionalField(String? valA, String? valB) {
+      final trimmedA = valA?.trim() ?? '';
+      final trimmedB = valB?.trim() ?? '';
+      if (trimmedA.isEmpty || trimmedB.isEmpty) {
+        return true;
+      }
+      final pA = _parseExactDateTime(trimmedA);
+      final pB = _parseExactDateTime(trimmedB);
+      if (pA != null && pB != null) {
+        return pA == pB;
+      }
+      return trimmedA == trimmedB;
+    }
+
+    if (!matchesOptionalField(aDeparture, bDeparture)) return false;
+    if (!matchesOptionalField(aReturn, bReturn)) return false;
+    return true;
+  }
+
+  /// 2つのレコードの日時が完全に一致しているかを判定する
+  static bool hasExactSameDateTime(OrderRecord a, OrderRecord b) {
+    final aDate = a.capsule.date.trim().isNotEmpty
+        ? a.capsule.date
+        : a.raw['date']?.toString();
+    final bDate = b.capsule.date.trim().isNotEmpty
+        ? b.capsule.date
+        : b.raw['date']?.toString();
+    return _hasExactSameDateTimeFields(
+      aDate: aDate,
+      bDate: bDate,
+      aDeparture: a.raw['departureDate']?.toString(),
+      bDeparture: b.raw['departureDate']?.toString(),
+      aReturn: a.raw['returnDate']?.toString(),
+      bReturn: b.raw['returnDate']?.toString(),
+    );
+  }
+
+  /// 2つのドキュメントデータの日時が完全に一致しているかを判定する
+  static bool hasExactSameDateTimeRaw(
+    Map<String, dynamic> a,
+    Map<String, dynamic> b,
+  ) {
+    return _hasExactSameDateTimeFields(
+      aDate: a['date']?.toString(),
+      bDate: b['date']?.toString(),
+      aDeparture: a['departureDate']?.toString(),
+      bDeparture: b['departureDate']?.toString(),
+      aReturn: a['returnDate']?.toString(),
+      bReturn: b['returnDate']?.toString(),
+    );
+  }
+
+  /// 同一オーダーの重複エントリ候補を検出し、スコア順で返す（日時が完全に一致する場合のみ対象）
   static List<DuplicateOrderCandidate> findPotentialDuplicateOrders(
     OrderRecord current,
     List<OrderRecord> allOrders,
   ) {
-    final currentDate = parseFlexibleDate(current.capsule.date);
     final currentName = current.capsule.objectName.trim().toLowerCase();
     final currentAmount = _parsePositiveAmount(current.capsule.price) ??
         _parsePositiveAmount(current.raw['totalAmount']) ??
@@ -1620,41 +1809,17 @@ class FirestoreService {
     final currentReserver = current.capsule.reserver.trim().toLowerCase();
     final currentCarType =
         (current.raw['carType']?.toString() ?? '').trim().toLowerCase();
-    final depDate =
-        parseFlexibleDate(current.raw['departureDate']?.toString());
-    final retDate = parseFlexibleDate(current.raw['returnDate']?.toString());
 
     final candidates = <DuplicateOrderCandidate>[];
     for (final other in allOrders) {
       if (other.id == current.id) continue;
+      if (!hasExactSameDateTime(current, other)) continue;
 
-      int score = 0;
-      final reasons = <String>[];
+      int score = 40;
+      final reasons = <String>['日時一致'];
 
       if (other.capsule.capsuleType == current.capsule.capsuleType) {
         score += 10;
-      }
-
-      final otherDate = parseFlexibleDate(other.capsule.date);
-      if (currentDate != null && otherDate != null) {
-        final dayDiff = (currentDate.difference(otherDate).inDays).abs();
-        if (dayDiff == 0) {
-          score += 40;
-          reasons.add('日付一致');
-        } else if (dayDiff <= 3) {
-          score += 20;
-          reasons.add('日付近接($dayDiff日差)');
-        }
-      }
-      if (depDate != null &&
-          retDate != null &&
-          otherDate != null &&
-          !otherDate.isBefore(depDate) &&
-          !otherDate.isAfter(retDate)) {
-        score += 25;
-        if (!reasons.contains('日付一致')) {
-          reasons.add('利用期間内');
-        }
       }
 
       final otherName = other.capsule.objectName.trim().toLowerCase();
@@ -1695,13 +1860,11 @@ class FirestoreService {
         score += 10;
       }
 
-      if (score >= 30 && reasons.isNotEmpty) {
-        candidates.add(DuplicateOrderCandidate(
-          record: other,
-          score: score,
-          matchReasons: reasons,
-        ));
-      }
+      candidates.add(DuplicateOrderCandidate(
+        record: other,
+        score: score,
+        matchReasons: reasons,
+      ));
     }
 
     candidates.sort((a, b) => b.score.compareTo(a.score));
@@ -1814,6 +1977,9 @@ class FirestoreService {
 
     final targetData = targetFound.data;
     final sourceData = sourceFound.data;
+    if (!hasExactSameDateTimeRaw(targetData, sourceData)) {
+      throw ArgumentError('日時が完全に一致するエントリのみマージできます。');
+    }
     final nowIso = DateTime.now().toUtc().toIso8601String();
 
     final mergedData = buildMergedOrderData(

@@ -903,35 +903,37 @@ class _DetailPageState extends State<DetailPage> {
   }) async {
     final currentId = data.capsule.id.isNotEmpty ? data.capsule.id : widget.id;
     final allOrders = await _firestoreService.getAllOrdersForMatching();
-    final otherOrders = allOrders.where((o) => o.id != currentId).toList();
     if (!mounted) return;
-
-    if (otherOrders.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('マージ可能な他のエントリがありません。')),
-      );
-      return;
-    }
 
     final currentRecord = OrderRecord(
       id: currentId,
       capsule: data.capsule,
       raw: data.raw,
+      collection: data.collection,
     );
-    final candidates = data.duplicateCandidates.isNotEmpty
-        ? data.duplicateCandidates
-            .where((c) => c.record.id != currentId)
-            .toList()
-        : FirestoreService.findPotentialDuplicateOrders(
-            currentRecord,
-            otherOrders,
-          );
-    final candidateIds = candidates.map((c) => c.record.id).toSet();
-    final remainingOrders =
-        otherOrders.where((o) => !candidateIds.contains(o.id)).toList();
+    final sameDateTimeOrders = allOrders
+        .where((o) =>
+            o.id != currentId &&
+            FirestoreService.hasExactSameDateTime(currentRecord, o))
+        .toList();
 
-    String selectedId = preselectedOrderId ??
-        (candidates.isNotEmpty ? candidates.first.record.id : '');
+    if (sameDateTimeOrders.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('日時が完全に一致するマージ対象のエントリがありません。')),
+      );
+      return;
+    }
+
+    final candidates = FirestoreService.findPotentialDuplicateOrders(
+      currentRecord,
+      sameDateTimeOrders,
+    );
+    final candidateIds = candidates.map((c) => c.record.id).toSet();
+
+    String selectedId =
+        (preselectedOrderId != null && candidateIds.contains(preselectedOrderId))
+            ? preselectedOrderId
+            : (candidates.isNotEmpty ? candidates.first.record.id : '');
     bool keepCurrent = true;
     String searchQuery = '';
 
@@ -952,8 +954,6 @@ class _DetailPageState extends State<DetailPage> {
 
             final filteredCandidates =
                 candidates.where((c) => matchesQuery(c.record)).toList();
-            final filteredRemaining =
-                remainingOrders.where(matchesQuery).toList();
 
             Widget buildOrderTile(OrderRecord rec, {String? extraLabel}) {
               final stateLabel =
@@ -1015,7 +1015,7 @@ class _DetailPageState extends State<DetailPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        '同一オーダーに対して作成された2つのエントリを1つに統合します。\n残す側の欠損項目・より進んだステータス・関連請求書・入金履歴が引き継がれ、統合元は削除されます。',
+                        '日時が完全に一致する2つのエントリを1つに統合します。\n残す側の欠損項目・より進んだステータス・関連請求書・入金履歴が引き継がれ、統合元は削除されます。',
                         style: TextStyle(fontSize: 12, color: Colors.black54),
                       ),
                       const SizedBox(height: 10),
@@ -1060,7 +1060,7 @@ class _DetailPageState extends State<DetailPage> {
                         const Padding(
                           padding: EdgeInsets.only(top: 4, bottom: 4),
                           child: Text(
-                            '同一オーダーの重複候補',
+                            '同一日時のマージ候補',
                             style: TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 13,
@@ -1074,21 +1074,7 @@ class _DetailPageState extends State<DetailPage> {
                           ),
                         ),
                       ],
-                      if (filteredRemaining.isNotEmpty) ...[
-                        const Padding(
-                          padding: EdgeInsets.only(top: 8, bottom: 4),
-                          child: Text(
-                            'その他のエントリ',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                        ...filteredRemaining.map((rec) => buildOrderTile(rec)),
-                      ],
-                      if (filteredCandidates.isEmpty &&
-                          filteredRemaining.isEmpty)
+                      if (filteredCandidates.isEmpty)
                         const Padding(
                           padding: EdgeInsets.symmetric(vertical: 12),
                           child: Text('該当するエントリが見つかりません。'),
@@ -1128,7 +1114,8 @@ class _DetailPageState extends State<DetailPage> {
     final targetId = shouldKeepCurrent ? currentId : chosenId;
     final sourceId = shouldKeepCurrent ? chosenId : currentId;
 
-    final chosenOrder = otherOrders.firstWhere((o) => o.id == chosenId);
+    final chosenOrder =
+        sameDateTimeOrders.firstWhere((o) => o.id == chosenId);
     final targetLabel = shouldKeepCurrent
         ? (data.capsule.objectName.isNotEmpty
             ? data.capsule.objectName
