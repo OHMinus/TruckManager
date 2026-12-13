@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Drive PDF Reconnect Report</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 24px; background: #f8fafc; color: #0f172a; }
+    h1 { font-size: 20px; margin: 0 0 16px; display: flex; align-items: center; gap: 10px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; }
+    .card .label { font-size: 12px; color: #64748b; }
+    .card .value { font-size: 22px; font-weight: 700; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; font-size: 13px; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid #e2e8f0; text-align: left; vertical-align: top; }
+    th { background: #f1f5f9; font-weight: 600; color: #334155; }
+    .sub { font-size: 11px; color: #64748b; word-break: break-all; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .badge-match { background: #dcfce7; color: #166534; }
+    .badge-new { background: #dbeafe; color: #1e40af; }
+    .badge-fail { background: #fee2e2; color: #991b1b; }
+    .badge-dry { background: #fef3c7; color: #92400e; }
+    .err { color: #b91c1c; max-width: 260px; word-break: break-word; }
+    a { color: #2563eb; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <h1>Drive PDF Reconnect Report <span class="badge badge-match">LIVE</span></h1>
+  <div class="cards">
+    <div class="card"><div class="label">Total Drive PDFs</div><div class="value">97</div></div>
+    <div class="card"><div class="label">Already Linked</div><div class="value">67</div></div>
+    <div class="card"><div class="label">Orphaned</div><div class="value">28</div></div>
+    <div class="card"><div class="label">Matched Existing</div><div class="value">0</div></div>
+    <div class="card"><div class="label">New Entry</div><div class="value">4</div></div>
+    <div class="card"><div class="label">Migrated to Invoices</div><div class="value">0</div></div>
+    <div class="card"><div class="label">Vehicle Re-linked</div><div class="value">16</div></div>
+    <div class="card"><div class="label">Price Mismatches</div><div class="value">0</div></div>
+    <div class="card"><div class="label">Price Updated</div><div class="value">0</div></div>
+    <div class="card"><div class="label">Discarded Duplicates</div><div class="value">2</div></div>
+    <div class="card"><div class="label">Capsule Issues</div><div class="value">25</div></div>
+    <div class="card"><div class="label">Failed</div><div class="value">0</div></div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>Action</th>
+        <th>PDF</th>
+        <th>Invoice ID</th>
+        <th>Reservation No.</th>
+        <th>Invoice Date</th>
+        <th>Amount</th>
+        <th>Image</th>
+        <th>Error</th>
+      </tr>
+    </thead>
+    <tbody>
+            <tr>
+        <td><span class="badge badge-dry">discardedDuplicate</span></td>
+        <td>千葉県文化会館.pdf<div class="sub">1Gl20h8rcwMRRWLH0i8PdmvJxfDbqnlV-</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">discardedDuplicate</span></td>
+        <td>君津文化会館大ホール.pdf<div class="sub">1D84nAK2Ji34z41xAA8XTFBLrtsb2Upes</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-new">createdNewEntry</span></td>
+        <td><a href="https://drive.google.com/file/d/1JzTeTxeKAlLEQVAxtcSFqiqp0T1tL919/view?usp=drivesdk" target="_blank" rel="noopener">Invoice_2026/12/6.pdf</a><div class="sub">1JzTeTxeKAlLEQVAxtcSFqiqp0T1tL919</div></td>
+        <td>3e7232a5-6881-4266-8709-baec5f5e149c</td>
+        <td>H54221</td>
+        <td>2026-12-06</td>
+        <td>¥15639</td>
+        <td><a href="https://drive.google.com/file/d/1MyyJouZ0z661DojxYsNYQEUYhgMQ7QT8/view?usp=drivesdk" target="_blank" rel="noopener">JPG</a></td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-new">createdNewEntry</span></td>
+        <td><a href="https://drive.google.com/file/d/18bZ858gjfffmyb1U5W2vMP5W6qplx4cS/view?usp=drivesdk" target="_blank" rel="noopener">Invoice_2026/12/6.pdf</a><div class="sub">18bZ858gjfffmyb1U5W2vMP5W6qplx4cS</div></td>
+        <td>aa8418f7-6a5f-454f-abb2-76955a89167a</td>
+        <td>-</td>
+        <td>2026-12-06</td>
+        <td>¥14410</td>
+        <td><a href="https://drive.google.com/file/d/1MyyJouZ0z661DojxYsNYQEUYhgMQ7QT8/view?usp=drivesdk" target="_blank" rel="noopener">JPG</a></td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-new">createdNewEntry</span></td>
+        <td><a href="https://drive.google.com/file/d/1m2PraePQt9t2SfvkZ9zSehf3CVCcFtRU/view?usp=drivesdk" target="_blank" rel="noopener">Invoice_2026/12/4.pdf</a><div class="sub">1m2PraePQt9t2SfvkZ9zSehf3CVCcFtRU</div></td>
+        <td>20ac365b-99b5-47cb-a8a9-f7b6d79a19b1</td>
+        <td>H11849</td>
+        <td>2026-12-04</td>
+        <td>¥24592</td>
+        <td><a href="https://drive.google.com/file/d/1E9TbSMmhjcH2NLUx6P_BPlP1mPrzEYLx/view?usp=drivesdk" target="_blank" rel="noopener">JPG</a></td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-new">createdNewEntry</span></td>
+        <td><a href="https://drive.google.com/file/d/1QEPeyLKb2Xy0CZAkz4jqPJMPKqNRdy7W/view?usp=drivesdk" target="_blank" rel="noopener">Invoice_2026/11/14.pdf</a><div class="sub">1QEPeyLKb2Xy0CZAkz4jqPJMPKqNRdy7W</div></td>
+        <td>d5c98473-400d-4e06-83b9-8c1cedeab616</td>
+        <td>-</td>
+        <td>2026-11-14</td>
+        <td>¥20963</td>
+        <td><a href="https://drive.google.com/file/d/1SaLWoGi2fK30lXv-QSka6qn-2iIXuE7o/view?usp=drivesdk" target="_blank" rel="noopener">JPG</a></td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>ライト小組み立て図.pdf<div class="sub">1zQn0aXQPHLllhuTsGyScjob4R8jNJTbg</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>ライト大部品図1.pdf<div class="sub">1NsKMl0enQb8_L9JHPgG3LfxGaoYT_MTI</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>ライト小部品図2.pdf<div class="sub">11fX8N0YtcxlT-A-gsFuYFQ6wyS66HN3L</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>ライト小部品図1.pdf<div class="sub">1mtMYMKxwFa_ElkkVeQYtmCDXk2C4WBWu</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>ライト大部品図2.pdf<div class="sub">1n2LLibF0OZkJJ0DzAG_p13eW_1_XDLyY</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>ライト大組み立て図.pdf<div class="sub">1uyn9PNaPbwxLuYICwEaG7288VXS9Zmvi</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>ケヤキ会館ホール.pdf<div class="sub">15VPdt2SNFTT2SSnxGLZOWvTqtPfoZt6A</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>2.西千葉駅ステージ原本.pdf<div class="sub">1uMKUH_aGf3df3zTV6SMY7bawBDj6iNnS</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>西千葉駅ステージ.pdf<div class="sub">1xIh-SjB9Dntz-1MFZBuaPwuwXlG7BPmi</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedDuplicateSlip</span></td>
+        <td><a href="https://drive.google.com/file/d/17Je5TiE8Hk0PCBLfkGemhgATfsL_45CM/view?usp=drivesdk" target="_blank" rel="noopener">Invoice_2025/12/6.pdf</a><div class="sub">17Je5TiE8Hk0PCBLfkGemhgATfsL_45CM</div></td>
+        <td>21b3a45f-a703-4b48-98ec-16ab8f174edd</td>
+        <td>F22043</td>
+        <td>2025-12-06</td>
+        <td>¥22891</td>
+        <td><a href="https://drive.google.com/file/d/1WsWr3ys6-eYRbLBrA1zyheFnr2yBWk5P/view?usp=drivesdk" target="_blank" rel="noopener">JPG</a></td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>千葉県文化会館.pdf<div class="sub">1OmHKsZ8LvyYANZ5ht4ok6PNx4LqNJ57r</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>2.千葉県文化会館.pdf<div class="sub">15_Dmh8mCbvag3fFtk6r4i4V285v4rVBe</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>2.君津文化会館大ホール.pdf<div class="sub">14WruHVHaVjuWtf4JEX7wsXrkBqtSAFbs</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>君津文化会館大ホール.pdf<div class="sub">1mxybzHZKDg36VF4Rp-cuucqpCCCVLZLT</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>2.千葉市民会館舞台反響板あり.pdf<div class="sub">1ncTGSQIq8dv5xlxhqxSjEnBWXW-fhMtQ</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>2.千葉市民会館舞台.pdf<div class="sub">1rT4U7yBQg58i1Es_ZQcm1lx17vNmHfx0</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>日調くんad取り扱いマニュアル 20260311 - Google ドキュメント.pdf<div class="sub">1NxAszg8rkM9gtZKW6lqIEdf0Lq1Uggc7</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>日調くん取り扱いマニュアル 20260311 - Google ドキュメント.pdf<div class="sub">1adBbvLmXmOqIVsBPADp_nNI1Mr2EY0BR</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>積み込みくん弐式 取り扱いマニュアル 20260311.docx - Google ドキュメント.pdf<div class="sub">1xE4694cjWrzZxt0XXBfOHmcoAYvErCfN</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>千葉市民会館舞台反響板あり.pdf<div class="sub">1SeltFPf-9yWjPYA0lzJF-X2SMXhQtxHb</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>千葉市民会館舞台.pdf<div class="sub">122xl3E58Vy4mSgEPZ-q8_WhEbgH5ZU9p</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>サ館コピー機机　設計案　20251209.pdf<div class="sub">1iAqmHfyqzqCB_OcafmEL5wXkL0KR8u-i</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>立て看カバー　設計案　20251209.pdf<div class="sub">14V8ACud1d3s5G_6s34mZSI3cPlNiUFhB</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">skippedNonInvoice</span></td>
+        <td>弦箱　設計案　20251209.pdf<div class="sub">1xJ-SSEuIQstXTydDcdTZr-Nr4OxwmNXT</div></td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td class="err"></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 style="font-size:17px;margin:28px 0 12px;">Migrated Receipts to invoices (0)</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Action</th>
+        <th>Invoice ID (invoices)</th>
+        <th>Source Order ID (orders)</th>
+        <th>Category</th>
+        <th>Price</th>
+        <th>PDF / Image</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td colspan="6">No legacy orders receipts needed migration.</td></tr>
+    </tbody>
+  </table>
+
+  <h2 style="font-size:17px;margin:28px 0 12px;">Vehicle-Type &amp; Period Re-linked Rent-A-Car Invoices (16)</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Status</th>
+        <th>Invoice ID</th>
+        <th>Prev Parent</th>
+        <th>New Truck ID</th>
+        <th>PDF Car Type</th>
+        <th>Truck carType</th>
+        <th>Departure</th>
+        <th>Slip No.</th>
+      </tr>
+    </thead>
+    <tbody>
+            <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>814e755f-8b9e-49fb-93e5-5435c5baac2a</td>
+        <td>H54220</td>
+        <td>H54217</td>
+        <td>平トラック( 1t )( TB )</td>
+        <td>平トラック（1t）</td>
+        <td>2026-12-06</td>
+        <td>VBS30542</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>48d4fc35-ae5c-47ce-ad7e-52ff5bf483cd</td>
+        <td>-</td>
+        <td>Z23732</td>
+        <td>バン( DB )</td>
+        <td>バン</td>
+        <td>2026-10-17</td>
+        <td>VBP12946</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>ceb50693-255c-4093-9db9-06fbac89736a</td>
+        <td>H53531</td>
+        <td>H11849</td>
+        <td>アルミトラック( 2t ロング)( RB )</td>
+        <td>アルミトラック（2tロング）(指定なし)</td>
+        <td>2026-12-01</td>
+        <td>VBS00744</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>aa8418f7-6a5f-454f-abb2-76955a89167a</td>
+        <td>-</td>
+        <td>H54220</td>
+        <td>バン( DB )</td>
+        <td>バン</td>
+        <td>2026-12-06</td>
+        <td>VBS30516</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>20ac365b-99b5-47cb-a8a9-f7b6d79a19b1</td>
+        <td>H11849</td>
+        <td>H53531</td>
+        <td>アルミトラック( 2t ロング)( RB )</td>
+        <td>アルミトラック（2tロング）</td>
+        <td>2026-12-03</td>
+        <td>VBS16041</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>a633c143-5386-4a7a-9937-a1d82014c026</td>
+        <td>-</td>
+        <td>P14383</td>
+        <td>アルミトラック( 2t ロング)( RB )</td>
+        <td>アルミトラック（2tロング）</td>
+        <td>2026-08-08</td>
+        <td>VBJ47913</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>f335d9b4-ab9e-4339-bb1b-77371916509f</td>
+        <td>H11883</td>
+        <td>H11735</td>
+        <td>アルミトラック( 2t ロング)( RB )</td>
+        <td>アルミトラック（2tロング）</td>
+        <td>2026-11-25</td>
+        <td>VBR62926</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>d5c98473-400d-4e06-83b9-8c1cedeab616</td>
+        <td>-</td>
+        <td>C32007</td>
+        <td>アルミトラック( 2t ロング)( RB )</td>
+        <td>アルミトラック（2tロング）</td>
+        <td>2026-11-14</td>
+        <td>VBQ91976</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>9e3acf41-0c64-43a9-9648-322a194289a5</td>
+        <td>-</td>
+        <td>C61607</td>
+        <td>アルミトラック( 2t ロング)( RB )</td>
+        <td>アルミトラック（2tロング）</td>
+        <td>2026-05-23</td>
+        <td>VBD62672</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>ce98bd26-d0ee-4666-b45f-d17d1c3f39cb</td>
+        <td>-</td>
+        <td>W14297</td>
+        <td>アルミトラック( 2t ロング)( RB )</td>
+        <td>アルミトラック（2tロング）(指定なし)</td>
+        <td>2026-08-17</td>
+        <td>VBK04185</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>8cfd8b2f-fccc-4c2f-b0db-d0f2f6386674</td>
+        <td>-</td>
+        <td>Y76200</td>
+        <td>アルミトラック( 2t ロング)( RB )</td>
+        <td>アルミトラック（2tロング）(指定なし)</td>
+        <td>2026-08-17</td>
+        <td>VBK04233</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>fd657b23-3b25-4ad0-9889-1739bf937831</td>
+        <td>-</td>
+        <td>Y76200</td>
+        <td>アルミトラック( 2t ロング)( RB )</td>
+        <td>アルミトラック（2tロング）(指定なし)</td>
+        <td>2026-08-17</td>
+        <td>VBK04233</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>d7a76606-2647-4c64-a573-e92c6cee50a1</td>
+        <td>-</td>
+        <td>Z23669</td>
+        <td>平トラック( 1t )( TB )</td>
+        <td>平トラック（1t）</td>
+        <td>2026-10-17</td>
+        <td>VBP14151</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>73d91ca3-990c-48a4-b407-be79b0064e7b</td>
+        <td>-</td>
+        <td>Z23682</td>
+        <td>平トラック( 1t )( TB )</td>
+        <td>平トラック（1t）</td>
+        <td>2026-10-17</td>
+        <td>VBP14173</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>7211fb12-2718-4a66-b9de-2a3646c5efa7</td>
+        <td>-</td>
+        <td>X66555</td>
+        <td>アルミトラック( 2t ロング)( RB )</td>
+        <td>アルミトラック（2tロング）</td>
+        <td>2026-04-05</td>
+        <td>VBA56840</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-match">relinked</span></td>
+        <td>3b15f960-67c9-48c1-b81d-fb6a85b91fff</td>
+        <td>C32007</td>
+        <td>C31997</td>
+        <td>アルミトラック( 2t ロング)( RB )</td>
+        <td>アルミトラック（2t）</td>
+        <td>2026-11-14</td>
+        <td>VBQ91991</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 style="font-size:17px;margin:28px 0 12px;">PDF Mechanical OCR Price Verification (0)</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Action</th>
+        <th>Invoice ID</th>
+        <th>PDF</th>
+        <th>Recorded</th>
+        <th>Mechanical OCR</th>
+        <th>Applied</th>
+        <th>Method</th>
+        <th>Error</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td colspan="8">No PDF price checks performed.</td></tr>
+    </tbody>
+  </table>
+
+  <h2 style="font-size:17px;margin:28px 0 12px;">Capsule Integrity Check (25)</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Severity</th>
+        <th>Order ID</th>
+        <th>Type</th>
+        <th>Issues</th>
+      </tr>
+    </thead>
+    <tbody>
+            <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>V37979</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>W14352</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>H54213</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>H54217</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>Z16903</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>F22310</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>V84415</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>M37545</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>H11849</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>M09781</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>H53560</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>V37187</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>M12248</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>H54218</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>H53546</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>C61682</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>H54220</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>M12289</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>E25002</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>V00582</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>F22043</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>H54221</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>H54215</td>
+        <td>truck</td>
+        <td><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-fail">ERROR</span></td>
+        <td>null</td>
+        <td>truck</td>
+        <td><div>• invoices コレクション内ですが capsuleType が invoice ではありません (truck)</div><div>• state が不正です ()</div><div>• date が空または不正形式です ()</div><div>• objectName が未設定または不明です</div></td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-dry">WARNING</span></td>
+        <td>24d88cd6-8651-4293-8f05-4f38d37ec041</td>
+        <td>invoice</td>
+        <td><div>• invoice カプセルですが parentOrderId が未設定です</div></td>
+      </tr>
+    </tbody>
+  </table>
+</body>
+</html>

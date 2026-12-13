@@ -1,6 +1,4 @@
-import 'dart:math';
 import 'package:truck_manager/services/asset_loader.dart';
-import 'package:truck_manager/services/firebase_service.dart';
 import 'package:truck_manager/services/firestore_service.dart';
 import 'package:googleapis/firestore/v1.dart';
 import 'package:truck_manager/services/notify.dart';

@@ -377,7 +377,7 @@
       "name": "shared",
       "rootUri": "../../shared",
       "packageUri": "lib/",
-      "languageVersion": "3.0"
+      "languageVersion": "3.1"
     },
     {
       "name": "shelf",

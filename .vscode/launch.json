@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "dart (debug with .env)",
+      "request": "launch",
+      "type": "dart",
+      "cwd": "dart",
+      "program": "lib/main.dart",
+      "args": [
+        "--dart-define-from-file=.env"
+      ]
+    }
+  ]
+}

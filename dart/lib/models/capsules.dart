@@ -25,6 +25,10 @@ class OrderCapsule {
   String reserver;
   String BGColor;
   final String id;
+  bool isLineSent;
+  String parentOrderId;
+  List<String> relatedInvoiceIds;
+  String capsuleType;
 
   OrderCapsule(
       {this.state = State.unknown,
@@ -32,11 +36,19 @@ class OrderCapsule {
       this.date = '',
       this.price = '',
       this.objectName = '',
-      this.lastUpdated = null,
+      this.lastUpdated,
       this.BGColor = "",
       this.url = '',
       this.id = '',
-      this.reserver = ''});
+      this.reserver = '',
+      this.isLineSent = false,
+      this.parentOrderId = '',
+      List<String>? relatedInvoiceIds,
+      this.capsuleType = 'truck'})
+      : relatedInvoiceIds = List<String>.from(relatedInvoiceIds ?? const []);
+
+  bool get isInvoice => capsuleType == 'invoice';
+  bool get isTruckReservation => !isInvoice;
 
   Map<String, dynamic> toJson() {
     return {
@@ -49,6 +61,10 @@ class OrderCapsule {
       'url': url,
       'id': id,
       'reserver': reserver,
+      'isLineSent': isLineSent,
+      'parentOrderId': parentOrderId,
+      'relatedInvoiceIds': relatedInvoiceIds,
+      'capsuleType': capsuleType,
     };
   }
 
@@ -64,13 +80,14 @@ class OrderCapsule {
     required InvoiceCapsule invoice,
     required State status, // 例: 'unpaid'
   }) {
-    this.state = status;
-    this.percentage = "${status.index * 25}%";
-    this.date = invoice.invoiceDate;
-    this.price = invoice.totalAmount.toString();
-    this.objectName = shift.eventName;
-    this.lastUpdated = DateTime.now();
-    this.reserver = shift.reserver;
+    state = status;
+    percentage = "${status.index * 25}%";
+    date = invoice.invoiceDate;
+    price = invoice.totalAmount.toString();
+    objectName = shift.eventName;
+    lastUpdated = DateTime.now();
+    reserver = shift.reserver;
+    isLineSent = false;
   }
 }
 
@@ -82,6 +99,7 @@ class InvoiceCapsule {
   int totalAmount;
   String invoiceNumber;
   String invoiceImgPath;
+  String relatedOrderId;
 
   InvoiceCapsule({
     this.clientName = '',
@@ -90,6 +108,7 @@ class InvoiceCapsule {
     this.totalAmount = 0,
     this.invoiceNumber = '',
     this.invoiceImgPath = '',
+    this.relatedOrderId = '',
   });
 
   /// 抽出結果が無効（例：金額が0）かどうかを判定する
