@@ -185,15 +185,18 @@ class PdfService {
   }
 
   /// AI を使わず、pdftotext および必要に応じて pdftoppm + tesseract で機械的に PDF を OCR する
-  Future<MechanicalOcrResult> extractInvoiceMechanical(File sourcePdf) async {
+  Future<MechanicalOcrResult> extractInvoiceMechanical(
+    File sourcePdf, {
+    bool enableTesseractFallback = true,
+  }) async {
     final text = await _extractTextWithPdfToText(sourcePdf);
     final pdfTextInvoice = InvoiceCapsule.fromPdfText(text);
     final pdfTextLines = extractRelevantAmountLines(text);
 
-    if (pdfTextInvoice.totalAmount > 0) {
+    if (pdfTextInvoice.totalAmount > 0 || !enableTesseractFallback) {
       return MechanicalOcrResult(
         invoice: pdfTextInvoice,
-        method: 'pdftotext',
+        method: text.trim().isNotEmpty ? 'pdftotext' : 'none',
         rawText: text,
         matchedAmountLines: pdfTextLines,
       );

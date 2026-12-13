@@ -15,10 +15,62 @@ enum ReconnectAction {
   reconnectedToExisting,
   createdNewEntry,
   discardedDuplicate,
+  skippedNonInvoice,
+  skippedDuplicateSlip,
   dryRunMatchedExisting,
   dryRunWouldCreateNew,
   dryRunWouldDiscardDuplicate,
   failed,
+}
+
+class PdfRentalMetadata {
+  final String departureDate;
+  final String departureTime;
+  final String returnDate;
+  final String planToReturnDate;
+  final String slipNo;
+  final String carClassRaw;
+  final String carModelRaw;
+  final String classCode;
+
+  const PdfRentalMetadata({
+    this.departureDate = '',
+    this.departureTime = '',
+    this.returnDate = '',
+    this.planToReturnDate = '',
+    this.slipNo = '',
+    this.carClassRaw = '',
+    this.carModelRaw = '',
+    this.classCode = '',
+  });
+
+  String get displayCarType {
+    final cls = carClassRaw.trim();
+    if (cls.isNotEmpty) return cls;
+    return carModelRaw.trim();
+  }
+}
+
+class VehicleRelinkResult {
+  final String invoiceId;
+  final String prevParentOrderId;
+  final String newParentOrderId;
+  final String pdfCarType;
+  final String truckCarType;
+  final String departureDate;
+  final String slipNo;
+  final bool dryRun;
+
+  const VehicleRelinkResult({
+    required this.invoiceId,
+    required this.prevParentOrderId,
+    required this.newParentOrderId,
+    required this.pdfCarType,
+    required this.truckCarType,
+    required this.departureDate,
+    required this.slipNo,
+    required this.dryRun,
+  });
 }
 
 class ReconnectItemResult {
@@ -203,6 +255,7 @@ class ReconnectSummary {
   final List<MigratedInvoiceResult> migratedResults;
   final List<ConsolidatedTruckResult> consolidatedResults;
   final List<PriceCheckItemResult> priceCheckResults;
+  final List<VehicleRelinkResult> vehicleRelinkResults;
   final List<CapsuleIssue> capsuleIssues;
 
   const ReconnectSummary({
@@ -216,6 +269,7 @@ class ReconnectSummary {
     this.migratedResults = const [],
     this.consolidatedResults = const [],
     this.priceCheckResults = const [],
+    this.vehicleRelinkResults = const [],
     this.capsuleIssues = const [],
   });
 
@@ -284,7 +338,10 @@ abstract class DrivePdfReconnectGateway {
   Future<File> downloadPdf({required String fileId, required File destination});
   Future<List<Map<String, dynamic>>> listAllDocuments(String collectionId);
   Future<InvoiceCapsule> extractInvoiceCapsule(File pdfFile);
-  Future<MechanicalOcrResult> extractInvoiceMechanical(File pdfFile);
+  Future<MechanicalOcrResult> extractInvoiceMechanical(
+    File pdfFile, {
+    bool enableTesseractFallback = true,
+  });
   Future<ShiftCapsule?> retrieveShift(DateTime date);
   Future<InvoiceCapsule> processToJpgWithWatermark(
       File pdfFile, ShiftCapsule shift, InvoiceCapsule invoice);
@@ -367,8 +424,14 @@ class DefaultDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
       _pdf.ExtractInvoiceCapsule(pdfFile);
 
   @override
-  Future<MechanicalOcrResult> extractInvoiceMechanical(File pdfFile) =>
-      _pdf.extractInvoiceMechanical(pdfFile);
+  Future<MechanicalOcrResult> extractInvoiceMechanical(
+    File pdfFile, {
+    bool enableTesseractFallback = true,
+  }) =>
+      _pdf.extractInvoiceMechanical(
+        pdfFile,
+        enableTesseractFallback: enableTesseractFallback,
+      );
 
   @override
   Future<ShiftCapsule?> retrieveShift(DateTime date) async {
@@ -603,6 +666,7 @@ class DrivePdfReconnectWorkflow {
 
       final ordersDocs = <Map<String, dynamic>>[];
       final invoicesDocs = <Map<String, dynamic>>[];
+      final matchedPaymentDocs = <Map<String, dynamic>>[];
       final referencedDriveIds = <String>{};
 
       for (final col in collectionsToScan) {
@@ -614,6 +678,9 @@ class DrivePdfReconnectWorkflow {
           if (col == resolvedInvoicesCollectionId) {
             invoicesDocs.addAll(docs);
           }
+          if (col == 'payment/matched/records') {
+            matchedPaymentDocs.addAll(docs);
+          }
           for (final doc in docs) {
             referencedDriveIds.addAll(extractDriveFileIdsFromValue(doc));
           }
@@ -623,23 +690,27 @@ class DrivePdfReconnectWorkflow {
       }
 
       // 2.5 orders 内に残っている領収書・請求書（capsuleType=invoice や埋め込み領収書フィールド）を invoices コレクションへ移行
-      final migratedResults = await _migrateOrdersReceiptsToInvoices(
+      final migrationOutput = await _migrateOrdersReceiptsToInvoices(
         ordersDocs: ordersDocs,
         invoicesDocs: invoicesDocs,
+        matchedPaymentDocs: matchedPaymentDocs,
         drivePdfs: drivePdfs,
         ordersCollectionId: resolvedCollectionId,
         invoicesCollectionId: resolvedInvoicesCollectionId,
         baseUrl: resolvedBaseUrl,
         dryRun: dryRun,
       );
+      final migratedResults = migrationOutput.results;
+      final workingOrdersDocs = migrationOutput.workingOrdersDocs;
+      final workingInvoicesDocs = migrationOutput.workingInvoicesDocs;
       final migratedToInvoicesCount = migratedResults.length;
 
       // 2.6 同一日時・同一内容の重複 PDF / 画像は最新のものだけ残し他を破棄
       final results = <ReconnectItemResult>[];
       final pdfDedup = await _deduplicateDriveFiles(
         files: drivePdfs,
-        ordersDocs: ordersDocs,
-        invoicesDocs: invoicesDocs,
+        ordersDocs: workingOrdersDocs,
+        invoicesDocs: workingInvoicesDocs,
         referencedDriveIds: referencedDriveIds,
         ordersCollectionId: resolvedCollectionId,
         invoicesCollectionId: resolvedInvoicesCollectionId,
@@ -660,8 +731,8 @@ class DrivePdfReconnectWorkflow {
 
       final imageDedup = await _deduplicateDriveFiles(
         files: driveImages,
-        ordersDocs: ordersDocs,
-        invoicesDocs: invoicesDocs,
+        ordersDocs: workingOrdersDocs,
+        invoicesDocs: workingInvoicesDocs,
         referencedDriveIds: referencedDriveIds,
         ordersCollectionId: resolvedCollectionId,
         invoicesCollectionId: resolvedInvoicesCollectionId,
@@ -700,24 +771,41 @@ class DrivePdfReconnectWorkflow {
 
       // 4. 孤立 PDF ごとに解析して invoices コレクションへ再接続
       final downloadedPdfsByFileId = <String, File>{};
+      final pdfMetaCacheByFileId = <String, PdfRentalMetadata>{};
       for (final pdfFileMeta in orphanedPdfs) {
         final result = await _reconnectSinglePdf(
           pdfFileMeta: pdfFileMeta,
           driveImages: activeDriveImages,
-          ordersDocs: ordersDocs,
-          invoicesDocs: invoicesDocs,
+          ordersDocs: workingOrdersDocs,
+          invoicesDocs: workingInvoicesDocs,
           rentacarReservationsByDate: rentacarReservationsByDate,
           ordersCollectionId: resolvedCollectionId,
           invoicesCollectionId: resolvedInvoicesCollectionId,
           baseUrl: resolvedBaseUrl,
           tmpDir: tmpDir,
           downloadedPdfsByFileId: downloadedPdfsByFileId,
+          pdfMetaCacheByFileId: pdfMetaCacheByFileId,
           dryRun: dryRun,
           generateWatermarkImage: generateWatermarkImage,
           markAsLineSent: markAsLineSent,
         );
         results.add(result);
       }
+
+      // 4.2 車の型（carType / クラス・車種）と貸渡期間をもとに rentacar 領収書 ↔ トラック予約を再紐付け・画像補完
+      final vehicleRelinkResults = await _relinkRentacarInvoicesByVehicleType(
+        ordersDocs: workingOrdersDocs,
+        invoicesDocs: workingInvoicesDocs,
+        drivePdfs: activeDrivePdfs,
+        driveImages: activeDriveImages,
+        ordersCollectionId: resolvedCollectionId,
+        invoicesCollectionId: resolvedInvoicesCollectionId,
+        baseUrl: resolvedBaseUrl,
+        tmpDir: tmpDir,
+        downloadedPdfsByFileId: downloadedPdfsByFileId,
+        pdfMetaCacheByFileId: pdfMetaCacheByFileId,
+        dryRun: dryRun,
+      );
 
       // 4.5 すべての PDF 付き invoice の価格を機械的 OCR で再検証し、差異があれば確認する
       final priceCheckResults = verifyPdfPrices
@@ -752,11 +840,12 @@ class DrivePdfReconnectWorkflow {
         results: results,
         migratedResults: migratedResults,
         priceCheckResults: priceCheckResults,
+        vehicleRelinkResults: vehicleRelinkResults,
         capsuleIssues: capsuleIssues,
       );
 
       print(
-        'Drive PDF reconnect workflow finished: reconnected=${summary.reconnectedCount}, migrated=$migratedToInvoicesCount, priceMismatches=${summary.priceMismatchCount}, priceUpdated=${summary.priceUpdatedCount}, failed=${summary.failedCount}.',
+        'Drive PDF reconnect workflow finished: reconnected=${summary.reconnectedCount}, migrated=$migratedToInvoicesCount, vehicleRelinked=${vehicleRelinkResults.length}, priceMismatches=${summary.priceMismatchCount}, priceUpdated=${summary.priceUpdatedCount}, failed=${summary.failedCount}.',
       );
       return summary;
     } catch (e, stackTrace) {
@@ -950,6 +1039,7 @@ class DrivePdfReconnectWorkflow {
     required String baseUrl,
     required Directory tmpDir,
     required Map<String, File> downloadedPdfsByFileId,
+    required Map<String, PdfRentalMetadata> pdfMetaCacheByFileId,
     required bool dryRun,
     required bool generateWatermarkImage,
     required bool markAsLineSent,
@@ -961,6 +1051,31 @@ class DrivePdfReconnectWorkflow {
         destination: localPdf,
       );
       downloadedPdfsByFileId[pdfFileMeta.id] = localPdf;
+
+      final nameLooksInvoice = isLikelyInvoiceOrReceiptPdf(pdfFileMeta.name);
+      MechanicalOcrResult? mechanicalCheck;
+      try {
+        mechanicalCheck = await _gateway.extractInvoiceMechanical(
+          localPdf,
+          enableTesseractFallback: nameLooksInvoice,
+        );
+      } catch (_) {}
+
+      if (!isLikelyInvoiceOrReceiptPdf(
+        pdfFileMeta.name,
+        mechanical: mechanicalCheck,
+      )) {
+        print(
+          'Skipping non-invoice Drive PDF: ${pdfFileMeta.name} (${pdfFileMeta.id})',
+        );
+        return ReconnectItemResult(
+          pdfFile: pdfFileMeta,
+          action: ReconnectAction.skippedNonInvoice,
+        );
+      }
+
+      final pdfMeta = extractPdfRentalMetadata(mechanicalCheck?.rawText ?? '');
+      pdfMetaCacheByFileId[pdfFileMeta.id] = pdfMeta;
 
       InvoiceCapsule invoice;
       try {
@@ -1011,19 +1126,20 @@ class DrivePdfReconnectWorkflow {
         }
       }
 
-      final pdfUrl = dryRun
-          ? pdfFileMeta.webViewLink
-          : await _gateway.ensurePublicWebViewLink(pdfFileMeta.id);
-
       final matchingImage = findMatchingDriveImage(
         pdfFile: pdfFileMeta,
         driveImages: driveImages,
       );
-      final matchedImageUrl = matchingImage == null
-          ? null
-          : (dryRun
-              ? matchingImage.webViewLink
-              : await _gateway.ensurePublicWebViewLink(matchingImage.id));
+
+      Future<String> resolvePdfUrl() => dryRun
+          ? Future.value(pdfFileMeta.webViewLink)
+          : _gateway.ensurePublicWebViewLink(pdfFileMeta.id);
+
+      Future<String?> resolveMatchedImageUrl() async {
+        if (matchingImage == null) return null;
+        if (dryRun) return matchingImage.webViewLink;
+        return await _gateway.ensurePublicWebViewLink(matchingImage.id);
+      }
 
       // 1. まず invoices コレクション内の未紐付け請求書から接続先を探す
       final matchedInvoiceDoc = findMatchingOrderWithoutPdf(
@@ -1035,6 +1151,8 @@ class DrivePdfReconnectWorkflow {
       );
 
       if (matchedInvoiceDoc != null) {
+        final pdfUrl = await resolvePdfUrl();
+        final matchedImageUrl = await resolveMatchedImageUrl();
         final invoiceId = matchedInvoiceDoc['id']?.toString() ?? '';
         if (invoiceId.isEmpty) {
           throw StateError('Matched invoice document has empty id.');
@@ -1158,6 +1276,12 @@ class DrivePdfReconnectWorkflow {
             'invoiceNumber': invoice.invoiceNumber.trim(),
           if (invoice.invoiceDate.trim().isNotEmpty)
             'invoiceDate': invoice.invoiceDate.trim(),
+          if (pdfMeta.displayCarType.isNotEmpty)
+            'carType': pdfMeta.displayCarType,
+          if (pdfMeta.slipNo.isNotEmpty) 'slipNo': pdfMeta.slipNo,
+          if (pdfMeta.departureDate.isNotEmpty)
+            'departureDate': pdfMeta.departureDate,
+          if (pdfMeta.returnDate.isNotEmpty) 'returnDate': pdfMeta.returnDate,
           if (resolvedTotal > 0) 'totalAmount': resolvedTotal,
           'pdfUrl': pdfUrl,
           'state': order.state.name,
@@ -1197,6 +1321,78 @@ class DrivePdfReconnectWorkflow {
         );
       }
 
+      // 1.5 同一 Slip No. の領収書が既に invoices に紐付いている場合は重複ドキュメントを作らずスキップ
+      if (pdfMeta.slipNo.isNotEmpty) {
+        final candidateDates = <String>{
+          for (final raw in [
+            invoice.invoiceDate,
+            fileNameDate,
+            pdfMeta.departureDate,
+            pdfMeta.returnDate,
+            pdfMeta.planToReturnDate,
+          ])
+            if (normalizeDateString(raw).isNotEmpty) normalizeDateString(raw),
+        };
+        final candidateAmount = invoice.totalAmount > 0
+            ? invoice.totalAmount
+            : (mechanicalCheck?.totalAmount ?? 0);
+        final duplicateOfInvoice = await _findExistingInvoiceBySlipNo(
+          slipNo: pdfMeta.slipNo,
+          candidateDates: candidateDates,
+          candidateAmount: candidateAmount,
+          invoicesDocs: invoicesDocs,
+          tmpDir: tmpDir,
+          downloadedPdfsByFileId: downloadedPdfsByFileId,
+          pdfMetaCacheByFileId: pdfMetaCacheByFileId,
+        );
+        if (duplicateOfInvoice != null) {
+          final existingId = duplicateOfInvoice['id']?.toString().trim() ?? '';
+          var existingImageUrl =
+              duplicateOfInvoice['imageUrl']?.toString().trim() ?? '';
+          if (existingImageUrl.isEmpty && matchingImage != null) {
+            final attachImgUrl = await resolveMatchedImageUrl();
+            if (attachImgUrl != null && attachImgUrl.isNotEmpty) {
+              if (dryRun) {
+                print(
+                    '[DRY RUN] Would attach matching Drive image ${matchingImage.name} (${matchingImage.id}) -> $invoicesCollectionId/$existingId');
+              } else {
+                await _gateway.saveDocument(
+                  collectionId: invoicesCollectionId,
+                  docId: existingId,
+                  data: {
+                    'imageUrl': attachImgUrl,
+                    'lastUpdated': DateTime.now().toUtc().toIso8601String(),
+                  },
+                );
+                print(
+                    'Attached matching Drive image ${matchingImage.name} (${matchingImage.id}) -> $invoicesCollectionId/$existingId');
+              }
+              duplicateOfInvoice['imageUrl'] = attachImgUrl;
+              existingImageUrl = attachImgUrl;
+            }
+          }
+          print(
+              'Skipping duplicate-Slip Drive PDF: ${pdfFileMeta.name} (${pdfFileMeta.id}, slip=${pdfMeta.slipNo}) already linked to invoice $existingId');
+          return ReconnectItemResult(
+            pdfFile: pdfFileMeta,
+            action: ReconnectAction.skippedDuplicateSlip,
+            orderId: existingId.isNotEmpty ? existingId : null,
+            pdfUrl: pdfFileMeta.webViewLink,
+            imageUrl: existingImageUrl.isNotEmpty ? existingImageUrl : null,
+            invoiceDate: invoice.invoiceDate,
+            reservationNumber:
+                duplicateOfInvoice['parentOrderId']?.toString().trim().isNotEmpty ==
+                        true
+                    ? duplicateOfInvoice['parentOrderId'].toString().trim()
+                    : invoice.relatedOrderId,
+            totalAmount: invoice.totalAmount,
+          );
+        }
+      }
+
+      final pdfUrl = await resolvePdfUrl();
+      final matchedImageUrl = await resolveMatchedImageUrl();
+
       // 2. invoices に一致がなければ親トラックを orders から特定し、新規 invoice を invoices コレクションに作成する
       final parentTruckId = _findParentTruckOrderId(
         ordersDocs: ordersDocs,
@@ -1211,10 +1407,61 @@ class DrivePdfReconnectWorkflow {
               .firstOrNull;
 
       final newInvoiceId = _uuid.v4();
+      final isRentacar = _isRentacarCandidate(
+        pdfFileMeta: pdfFileMeta,
+        invoice: invoice,
+        parentTruckId: parentTruckId ?? '',
+      );
+      final category = isRentacar ? 'rentacar' : 'related';
+
       if (dryRun) {
         print(
             '[DRY RUN] Would create new invoice $newInvoiceId in $invoicesCollectionId for PDF ${pdfFileMeta.name} (${pdfFileMeta.id})'
             '${parentTruckId != null ? ' linked to truck $parentTruckId' : ''}');
+        final nowIso = DateTime.now().toUtc().toIso8601String();
+        final reservationNumber = invoice.relatedOrderId.trim().isNotEmpty
+            ? invoice.relatedOrderId.trim()
+            : (parentTruckId ?? '');
+        final normalizedBase = baseUrl.endsWith('/')
+            ? baseUrl.substring(0, baseUrl.length - 1)
+            : baseUrl;
+        final simulatedInvoice = <String, dynamic>{
+          'id': newInvoiceId,
+          'capsuleType': 'invoice',
+          'invoiceCategory': category,
+          'parentOrderId': parentTruckId ?? '',
+          'relatedOrderId': parentTruckId ?? '',
+          if (reservationNumber.isNotEmpty)
+            'reservationNumber': reservationNumber,
+          'clientName': invoice.clientName,
+          'myCompany': invoice.myCompany.isNotEmpty
+              ? invoice.myCompany
+              : (isRentacar ? 'ニッポンレンタカー' : ''),
+          'invoiceDate': invoice.invoiceDate,
+          'date': invoice.invoiceDate.isNotEmpty
+              ? invoice.invoiceDate
+              : fileNameDate,
+          'totalAmount': invoice.totalAmount,
+          if (invoice.totalAmount > 0) 'price': invoice.totalAmount.toString(),
+          'invoiceNumber': invoice.invoiceNumber,
+          'objectName': invoice.clientName.isNotEmpty
+              ? '${invoice.clientName} 請求書'
+              : (pdfFileMeta.name.isNotEmpty ? pdfFileMeta.name : '請求書'),
+          if (pdfMeta.displayCarType.isNotEmpty)
+            'carType': pdfMeta.displayCarType,
+          if (pdfMeta.slipNo.isNotEmpty) 'slipNo': pdfMeta.slipNo,
+          if (pdfMeta.departureDate.isNotEmpty)
+            'departureDate': pdfMeta.departureDate,
+          if (pdfMeta.returnDate.isNotEmpty) 'returnDate': pdfMeta.returnDate,
+          'pdfUrl': pdfUrl,
+          if (matchedImageUrl != null && matchedImageUrl.isNotEmpty)
+            'imageUrl': matchedImageUrl,
+          if (normalizedBase.isNotEmpty)
+            'url': '$normalizedBase/order/$newInvoiceId',
+          'reconnectedFromDrive': true,
+          'lastUpdated': nowIso,
+        };
+        invoicesDocs.add(simulatedInvoice);
         return ReconnectItemResult(
           pdfFile: pdfFileMeta,
           action: ReconnectAction.dryRunWouldCreateNew,
@@ -1280,12 +1527,6 @@ class DrivePdfReconnectWorkflow {
             : (pdfFileMeta.name.isNotEmpty ? pdfFileMeta.name : '請求書');
       }
 
-      final isRentacar = _isRentacarCandidate(
-        pdfFileMeta: pdfFileMeta,
-        invoice: invoice,
-        parentTruckId: parentTruckId ?? '',
-      );
-      final category = isRentacar ? 'rentacar' : 'related';
       final nowIso = DateTime.now().toUtc().toIso8601String();
       final reservationNumber = invoice.relatedOrderId.trim().isNotEmpty
           ? invoice.relatedOrderId.trim()
@@ -1306,6 +1547,11 @@ class DrivePdfReconnectWorkflow {
         'invoiceDate': invoice.invoiceDate,
         'totalAmount': invoice.totalAmount,
         'invoiceNumber': invoice.invoiceNumber,
+        if (pdfMeta.displayCarType.isNotEmpty) 'carType': pdfMeta.displayCarType,
+        if (pdfMeta.slipNo.isNotEmpty) 'slipNo': pdfMeta.slipNo,
+        if (pdfMeta.departureDate.isNotEmpty)
+          'departureDate': pdfMeta.departureDate,
+        if (pdfMeta.returnDate.isNotEmpty) 'returnDate': pdfMeta.returnDate,
         'lastUpdated': nowIso,
         'createdAt':
             (pdfFileMeta.createdTime ?? DateTime.now()).toUtc().toIso8601String(),
@@ -1943,34 +2189,463 @@ class DrivePdfReconnectWorkflow {
     return false;
   }
 
+  static String _toAsciiNormalized(String input) {
+    final buf = StringBuffer();
+    for (final rune in input.runes) {
+      if (rune >= 0xFF01 && rune <= 0xFF5E) {
+        buf.writeCharCode(rune - 0xFEE0);
+      } else if (rune == 0x3000) {
+        buf.write(' ');
+      } else {
+        buf.writeCharCode(rune);
+      }
+    }
+    return buf.toString();
+  }
+
+  /// PDF テキスト（ニッポンレンタカー PR03 / HP03 / SR03 等）から貸渡日時・返却日時・Slip No・車種情報を抽出する
+  static PdfRentalMetadata extractPdfRentalMetadata(String rawText) {
+    if (rawText.trim().isEmpty) return const PdfRentalMetadata();
+    final normalizedText = rawText.replaceAll('\r\n', '\n');
+    final lines = normalizedText.split('\n');
+
+    String slipNo = '';
+    final slipPattern = RegExp(
+      r'(?:R_NO|Slip\s*No\.?)\s*(?:/\s*Slip\s*No\.?)?\s*[:：]\s*([A-Za-z0-9\-]+)',
+      caseSensitive: false,
+    );
+
+    String departureDate = '';
+    String departureTime = '';
+    String returnDate = '';
+    String planToReturnDate = '';
+    String carModelRaw = '';
+    String carClassFromClassType = '';
+    String carClassFromReserved = '';
+
+    ({String date, String time}) parseDateTimeFromLine(String line) {
+      final ascii = _toAsciiNormalized(line);
+      final dtMatch = RegExp(
+        r'(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})(?:\s+(\d{1,2}:\d{2}))?',
+      ).firstMatch(ascii);
+      if (dtMatch == null) return (date: '', time: '');
+      final y = dtMatch.group(1)!;
+      final m = dtMatch.group(2)!.padLeft(2, '0');
+      final d = dtMatch.group(3)!.padLeft(2, '0');
+      final dateStr = normalizeDateString('$y-$m-$d');
+      var timeStr = dtMatch.group(4) ?? '';
+      if (timeStr.isNotEmpty) {
+        final parts = timeStr.split(':');
+        timeStr = '${parts[0].padLeft(2, '0')}:${parts[1]}';
+      }
+      return (date: dateStr, time: timeStr);
+    }
+
+    String cleanSegment(String s) {
+      return _toAsciiNormalized(s).replaceAll(RegExp(r'\s+'), ' ').trim();
+    }
+
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final asciiLine = _toAsciiNormalized(line);
+
+      if (slipNo.isEmpty) {
+        final slipMatch = slipPattern.firstMatch(asciiLine);
+        if (slipMatch != null) {
+          slipNo = slipMatch.group(1)!.trim().toUpperCase();
+        }
+      }
+
+      if (departureDate.isEmpty &&
+          (asciiLine.contains('出発日') ||
+              asciiLine.contains('Pick up date') ||
+              asciiLine.contains('出発日時'))) {
+        final parsed = parseDateTimeFromLine(asciiLine);
+        if (parsed.date.isNotEmpty) {
+          departureDate = parsed.date;
+          departureTime = parsed.time;
+        }
+      }
+
+      if (planToReturnDate.isEmpty &&
+          (asciiLine.contains('帰着予定') ||
+              asciiLine.contains('Plan to return'))) {
+        final parsed = parseDateTimeFromLine(asciiLine);
+        if (parsed.date.isNotEmpty) {
+          planToReturnDate = parsed.date;
+        }
+      }
+
+      if (returnDate.isEmpty &&
+          (asciiLine.contains('帰着日') ||
+              asciiLine.contains('Return date') ||
+              asciiLine.contains('返却日'))) {
+        final parsed = parseDateTimeFromLine(asciiLine);
+        if (parsed.date.isNotEmpty) {
+          returnDate = parsed.date;
+        }
+      }
+
+      // 旧フォーマット (SR03): クラス･車種 / Car class model REV (RE ) ｴﾙﾌ
+      if (carModelRaw.isEmpty &&
+          (asciiLine.contains('クラス･車種') ||
+              asciiLine.contains('ｸﾗｽ･車種') ||
+              asciiLine.toLowerCase().contains('car class model'))) {
+        final m = RegExp(
+          r'(?:Car\s*class\s*model|クラス･車種|ｸﾗｽ･車種)\s*(.+)$',
+          caseSensitive: false,
+        ).firstMatch(asciiLine);
+        if (m != null) {
+          carModelRaw = cleanSegment(m.group(1)!);
+        }
+      } else if (carModelRaw.isEmpty &&
+          (asciiLine.contains('Car Model') ||
+              asciiLine.contains('車種 /') ||
+              asciiLine.contains('車種/'))) {
+        final m = RegExp(
+          r'(?:Car\s*Model|車種)\s*(.+)$',
+          caseSensitive: false,
+        ).firstMatch(asciiLine);
+        if (m != null) {
+          final tail = m.group(1)!.split(RegExp(r'\s{4,}'))[0];
+          carModelRaw = cleanSegment(tail);
+        }
+      }
+
+      // PR03 / HP03: 予約ｸﾗｽ･ﾀｲﾌﾟ / Reserved class・type の次行左列
+      if (carClassFromReserved.isEmpty &&
+          (asciiLine.contains('予約ｸﾗｽ･ﾀｲﾌﾟ') ||
+              asciiLine.contains('予約クラス') ||
+              asciiLine.contains('Reserved class'))) {
+        for (var j = i + 1; j < lines.length && j <= i + 2; j++) {
+          final nextRaw = lines[j];
+          if (nextRaw.trim().isEmpty) continue;
+          final chunks = _toAsciiNormalized(nextRaw)
+              .trim()
+              .split(RegExp(r'\s{3,}'))
+              .map((c) => c.trim())
+              .where((c) =>
+                  c.isNotEmpty &&
+                  !c.startsWith('出発時') &&
+                  !c.startsWith('Settlement'))
+              .toList();
+          if (chunks.isNotEmpty) {
+            carClassFromReserved = cleanSegment(chunks.first);
+          }
+          break;
+        }
+      }
+
+      // PR03 / HP03: ｸﾗｽ･ﾀｲﾌﾟ / Class･type の次行右列
+      if (carClassFromClassType.isEmpty &&
+          !asciiLine.contains('予約') &&
+          !asciiLine.contains('Reserved') &&
+          (asciiLine.contains('ｸﾗｽ･ﾀｲﾌﾟ') ||
+              asciiLine.contains('クラスタ') ||
+              asciiLine.contains('Class･type'))) {
+        for (var j = i + 1; j < lines.length && j <= i + 2; j++) {
+          final nextRaw = lines[j];
+          if (nextRaw.trim().isEmpty) continue;
+          final chunks = _toAsciiNormalized(nextRaw)
+              .trim()
+              .split(RegExp(r'\s{3,}'))
+              .map((c) => c.trim())
+              .where((c) =>
+                  c.isNotEmpty &&
+                  !c.contains('営業所') &&
+                  !c.contains('Office'))
+              .toList();
+          if (chunks.isNotEmpty) {
+            carClassFromClassType = cleanSegment(chunks.last);
+          }
+          break;
+        }
+      }
+    }
+
+    final carClassRaw = carClassFromClassType.isNotEmpty
+        ? carClassFromClassType
+        : carClassFromReserved;
+
+    String classCode = '';
+    for (final candidate in [carClassRaw, carModelRaw]) {
+      if (candidate.isEmpty) continue;
+      final codeMatch =
+          RegExp(r'\(\s*([A-Za-z]{2,3})\s*\)').firstMatch(candidate);
+      if (codeMatch != null) {
+        classCode = codeMatch.group(1)!.toUpperCase();
+        break;
+      }
+      final leadMatch =
+          RegExp(r'^([A-Z]{2,3})\b').firstMatch(candidate.trim().toUpperCase());
+      if (leadMatch != null) {
+        classCode = leadMatch.group(1)!;
+        break;
+      }
+    }
+
+    return PdfRentalMetadata(
+      departureDate: departureDate,
+      departureTime: departureTime,
+      returnDate: returnDate,
+      planToReturnDate: planToReturnDate,
+      slipNo: slipNo,
+      carClassRaw: carClassRaw,
+      carModelRaw: carModelRaw,
+      classCode: classCode,
+    );
+  }
+
+  /// 車種文字列を正規化カテゴリ（flat_1t / alum_2t_long / alum_2t / van / compact_minivan / standard）に変換する
+  static String? normalizeCarTypeCanonical(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+
+    final ascii = _toAsciiNormalized(trimmed)
+        .replaceAll('（', '(')
+        .replaceAll('）', ')')
+        .replaceAll(RegExp(r'\s+'), '')
+        .toLowerCase();
+
+    if (ascii.isEmpty || ascii == '不明' || ascii == 'null') return null;
+
+    // 1. 最優先: アルミトラック（2tロング） vs （2t）/ 平トラック（1t） vs コンパクトミニバン vs バン
+    if (ascii.contains('2tロング') || ascii.contains('2tﾛﾝｸﾞ')) {
+      return 'alum_2t_long';
+    }
+    if (ascii.contains('アルミトラック(2t)') ||
+        ascii.contains('ｱﾙﾐﾄﾗｯｸ(2t)') ||
+        (ascii.contains('アルミ') && ascii.contains('2t'))) {
+      return 'alum_2t';
+    }
+    if (ascii.contains('平トラック') ||
+        ascii.contains('1t') ||
+        ascii.contains('ﾎﾞﾝｺﾞt') ||
+        ascii.contains('ボンゴt')) {
+      return 'flat_1t';
+    }
+    if (ascii.contains('コンパクトミニバン') ||
+        ascii.contains('ｺﾝﾊﾟｸﾄﾐﾆﾊﾞﾝ') ||
+        ascii.contains('ミニバン') ||
+        ascii.contains('ﾐﾆﾊﾞﾝ')) {
+      return 'compact_minivan';
+    }
+    if (ascii.contains('スタンダード') || ascii.contains('ｽﾀﾝﾀﾞｰﾄﾞ')) {
+      return 'standard';
+    }
+    if (ascii.contains('バン') ||
+        ascii.contains('ﾊﾞﾝ') ||
+        ascii.contains('ﾊｲｴ-ｽ') ||
+        ascii.contains('ハイエース')) {
+      return 'van';
+    }
+
+    // 2. ニッポンレンタカー クラスコードによる判定
+    final codeTokens = <String>{
+      for (final m in RegExp(r'\(([a-z]{2,3})\)').allMatches(ascii)) m.group(1)!,
+      if (RegExp(r'^[a-z]{2,3}$').hasMatch(ascii)) ascii,
+      for (final m in RegExp(r'^([a-z]{2,3})\b').allMatches(ascii)) m.group(1)!,
+    };
+    for (final code in codeTokens) {
+      switch (code) {
+        case 'tb':
+        case 'tbv':
+          return 'flat_1t';
+        case 'rb':
+        case 'rbv':
+          return 'alum_2t_long';
+        case 're':
+        case 'rev':
+          return 'alum_2t';
+        case 'db':
+        case 'dbv':
+          return 'van';
+        case 'ma':
+        case 'wa':
+          return 'compact_minivan';
+        case 'ss':
+        case 'sa':
+          return 'standard';
+      }
+    }
+
+    return null;
+  }
+
+  static String? resolvePdfCanonicalCarType(PdfRentalMetadata meta) {
+    return normalizeCarTypeCanonical(meta.carClassRaw) ??
+        normalizeCarTypeCanonical(meta.classCode) ??
+        normalizeCarTypeCanonical(meta.carModelRaw);
+  }
+
+  static bool carTypesCompatible(String truckCarType, PdfRentalMetadata pdfMeta) {
+    final truckCanon = normalizeCarTypeCanonical(truckCarType);
+    final pdfCanon = resolvePdfCanonicalCarType(pdfMeta);
+    if (truckCanon != null && pdfCanon != null) {
+      return truckCanon == pdfCanon;
+    }
+    final cleanTruck = _toAsciiNormalized(truckCarType)
+        .replaceAll('(指定なし)', '')
+        .replaceAll('(禁煙車)', '')
+        .replaceAll(RegExp(r'\s+'), '')
+        .toLowerCase();
+    final cleanPdf = _toAsciiNormalized(pdfMeta.displayCarType)
+        .replaceAll(RegExp(r'\([A-Za-z]{2,3}\)'), '')
+        .replaceAll(RegExp(r'\s+'), '')
+        .toLowerCase();
+    if (cleanTruck.isEmpty || cleanPdf.isEmpty) {
+      return true;
+    }
+    return cleanTruck == cleanPdf ||
+        cleanTruck.contains(cleanPdf) ||
+        cleanPdf.contains(cleanTruck);
+  }
+
+  /// Google Drive の孤立 PDF が請求書・領収書らしいかを判定する（設計図やマニュアルを誤登録しないため）
+  static bool isLikelyInvoiceOrReceiptPdf(
+    String fileName, {
+    MechanicalOcrResult? mechanical,
+  }) {
+    final lowerName = fileName.trim().toLowerCase();
+    const nameKeywords = [
+      'invoice',
+      'receipt',
+      '領収',
+      '請求',
+      '明細',
+      'ニッポンレンタカー',
+      'eneos',
+      'etc',
+      '高速',
+      '給油',
+    ];
+    if (nameKeywords.any(lowerName.contains)) {
+      return true;
+    }
+    if (mechanical != null) {
+      if (mechanical.invoice.totalAmount > 0) {
+        return true;
+      }
+      final raw = mechanical.rawText;
+      final lowerRaw = raw.toLowerCase();
+      const textKeywords = [
+        '領収書',
+        '請求書',
+        'ご利用明細書',
+        'ご利用明細',
+        'ニッポンレンタカー',
+        'お支払い総合計',
+        'お支払総合計',
+        'お支払い合計',
+        'ご請求金額',
+        '御請求金額',
+        '領収金額',
+        '精算額',
+        '合計金額',
+        '税込金額',
+      ];
+      if (textKeywords.any(raw.contains) ||
+          lowerRaw.contains('rental statement')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static Map<String, dynamic> _cloneDocMap(Map<String, dynamic> src) {
+    final copy = Map<String, dynamic>.from(src);
+    if (src['relatedInvoiceIds'] is List) {
+      copy['relatedInvoiceIds'] = List<dynamic>.from(src['relatedInvoiceIds']);
+    }
+    return copy;
+  }
+
   /// orders 内に存在する capsuleType=invoice や埋め込み領収書フィールドをすべて invoices コレクションへ移行する
-  Future<List<MigratedInvoiceResult>> _migrateOrdersReceiptsToInvoices({
+  Future<
+      ({
+        List<MigratedInvoiceResult> results,
+        List<Map<String, dynamic>> workingOrdersDocs,
+        List<Map<String, dynamic>> workingInvoicesDocs,
+      })> _migrateOrdersReceiptsToInvoices({
     required List<Map<String, dynamic>> ordersDocs,
     required List<Map<String, dynamic>> invoicesDocs,
+    List<Map<String, dynamic>> matchedPaymentDocs = const [],
     required List<DrivePdfFile> drivePdfs,
     required String ordersCollectionId,
     required String invoicesCollectionId,
     required String baseUrl,
     required bool dryRun,
   }) async {
+    final workingOrdersDocs =
+        dryRun ? ordersDocs.map(_cloneDocMap).toList() : ordersDocs;
+    final workingInvoicesDocs =
+        dryRun ? invoicesDocs.map(_cloneDocMap).toList() : invoicesDocs;
+
     final pdfById = {for (final pdf in drivePdfs) pdf.id: pdf};
     final orderDocById = {
-      for (final doc in ordersDocs)
+      for (final doc in workingOrdersDocs)
         if ((doc['id']?.toString().trim() ?? '').isNotEmpty)
           doc['id'].toString().trim(): doc,
     };
     final invoiceDocById = {
-      for (final doc in invoicesDocs)
+      for (final doc in workingInvoicesDocs)
         if ((doc['id']?.toString().trim() ?? '').isNotEmpty)
           doc['id'].toString().trim(): doc,
     };
 
+    // トラック予約からの逆引きマップ（parentOrderId 欠損時の再紐付けに使用）
+    final truckIdByRelatedInvoiceId = <String, String>{};
+    final truckIdsByDriveId = <String, Set<String>>{};
+    final truckIdsByDate = <String, Set<String>>{};
+    bool isTruckDoc(Map<String, dynamic> doc) =>
+        (doc['capsuleType']?.toString().trim() ?? 'truck') != 'invoice';
+
+    for (final doc in workingOrdersDocs) {
+      if (!isTruckDoc(doc)) continue;
+      final truckId = doc['id']?.toString().trim() ?? '';
+      if (truckId.isEmpty) continue;
+
+      final rentacarInvId = doc['rentacarInvoiceId']?.toString().trim() ?? '';
+      if (rentacarInvId.isNotEmpty) {
+        truckIdByRelatedInvoiceId[rentacarInvId] = truckId;
+      }
+      final relList = (doc['relatedInvoiceIds'] as List<dynamic>?) ?? const [];
+      for (final item in relList) {
+        final invId = item.toString().trim();
+        if (invId.isNotEmpty) {
+          truckIdByRelatedInvoiceId.putIfAbsent(invId, () => truckId);
+        }
+      }
+
+      for (final driveId in extractDriveFileIdsFromValue({
+        'pdfUrl': doc['pdfUrl'],
+        'imageUrl': doc['imageUrl'],
+        'receiptUrl': doc['receiptUrl'],
+      })) {
+        truckIdsByDriveId.putIfAbsent(driveId, () => <String>{}).add(truckId);
+      }
+
+      // PDF/領収書がまだ付いていないトラックのみ日付逆引き候補に入れる
+      final truckAlreadyHasReceipt = rentacarInvId.isNotEmpty ||
+          _hasLegacyEmbeddedReceipt(doc);
+      if (!truckAlreadyHasReceipt) {
+        for (final dateField in const ['date', 'departureDate', 'returnDate']) {
+          final normalized =
+              normalizeDateString(doc[dateField]?.toString() ?? '');
+          if (normalized.isNotEmpty) {
+            truckIdsByDate.putIfAbsent(normalized, () => <String>{}).add(truckId);
+          }
+        }
+      }
+    }
+
+    final normalizedBaseUrl = baseUrl.trim().replaceFirst(RegExp(r'/+$'), '');
     final migratedResults = <MigratedInvoiceResult>[];
     final migratedOrderIdsToRemove = <String>{};
     final nowIso = DateTime.now().toUtc().toIso8601String();
 
     // Case A: orders に置かれている capsuleType=invoice を invoices コレクションへ移動
-    for (final doc in List<Map<String, dynamic>>.from(ordersDocs)) {
+    for (final doc in List<Map<String, dynamic>>.from(workingOrdersDocs)) {
       final docId = doc['id']?.toString().trim() ?? '';
       if (docId.isEmpty) continue;
       final type = doc['capsuleType']?.toString().trim() ?? 'truck';
@@ -1978,10 +2653,46 @@ class DrivePdfReconnectWorkflow {
 
       final isRentacar = _isRentacarInvoiceDoc(doc, pdfById);
       final category = isRentacar ? 'rentacar' : 'related';
-      final parentId = (doc['parentOrderId']?.toString().trim() ?? '').isNotEmpty
-          ? doc['parentOrderId'].toString().trim()
-          : (doc['relatedOrderId']?.toString().trim() ?? '');
 
+      String resolveParentId() {
+        final explicitParent = doc['parentOrderId']?.toString().trim() ?? '';
+        if (explicitParent.isNotEmpty) return explicitParent;
+        final related = doc['relatedOrderId']?.toString().trim() ?? '';
+        if (related.isNotEmpty) return related;
+        final resNo = doc['reservationNumber']?.toString().trim() ?? '';
+        if (resNo.isNotEmpty) {
+          final target = orderDocById[resNo];
+          if (target != null && isTruckDoc(target)) return resNo;
+        }
+        final reverseMatch = truckIdByRelatedInvoiceId[docId] ?? '';
+        if (reverseMatch.isNotEmpty) return reverseMatch;
+        if (isRentacar) {
+          final invDriveIds = extractDriveFileIdsFromValue({
+            'pdfUrl': doc['pdfUrl'],
+            'imageUrl': doc['imageUrl'],
+            'receiptUrl': doc['receiptUrl'],
+          });
+          final driveMatchedTrucks = <String>{};
+          for (final dId in invDriveIds) {
+            driveMatchedTrucks.addAll(truckIdsByDriveId[dId] ?? const {});
+          }
+          if (driveMatchedTrucks.length == 1) {
+            return driveMatchedTrucks.first;
+          }
+          for (final field in const ['date', 'invoiceDate', 'receiptDate']) {
+            final normalized =
+                normalizeDateString(doc[field]?.toString() ?? '');
+            if (normalized.isEmpty) continue;
+            final matched = truckIdsByDate[normalized] ?? const <String>{};
+            if (matched.length == 1) {
+              return matched.first;
+            }
+          }
+        }
+        return '';
+      }
+
+      final parentId = resolveParentId();
       final pdfUrl = doc['pdfUrl']?.toString().trim() ?? '';
       final imageUrl = (doc['imageUrl']?.toString().trim() ?? '').isNotEmpty
           ? doc['imageUrl'].toString().trim()
@@ -2002,14 +2713,28 @@ class DrivePdfReconnectWorkflow {
         migratedData['lastUpdated'] =
             (migratedData['lastUpdated'] as DateTime).toIso8601String();
       }
-      if ((migratedData['url']?.toString().trim() ?? '').isEmpty &&
-          baseUrl.isNotEmpty) {
-        migratedData['url'] = '$baseUrl/order/$docId';
+      final currentUrl = migratedData['url']?.toString().trim() ?? '';
+      if (normalizedBaseUrl.isNotEmpty &&
+          (currentUrl.isEmpty || !currentUrl.endsWith('/order/$docId'))) {
+        migratedData['url'] = '$normalizedBaseUrl/order/$docId';
       }
+
+      final matchingPaymentsToRelink = matchedPaymentDocs.where((pm) {
+        final pmOrderId = pm['orderId']?.toString().trim() ?? '';
+        final pmCol = pm['orderCollection']?.toString().trim() ?? '';
+        final pmId = pm['id']?.toString().trim() ?? '';
+        return pmOrderId == docId &&
+            pmId.isNotEmpty &&
+            pmCol != invoicesCollectionId;
+      }).toList();
 
       if (dryRun) {
         print(
-            '[DRY RUN] Would move invoice $docId from $ordersCollectionId -> $invoicesCollectionId (category=$category)');
+            '[DRY RUN] Would move invoice $docId from $ordersCollectionId -> $invoicesCollectionId (category=$category, parent=$parentId)');
+        for (final pm in matchingPaymentsToRelink) {
+          print(
+              '[DRY RUN] Would re-link payment/matched/records/${pm['id']} orderCollection -> $invoicesCollectionId');
+        }
       } else {
         await _gateway.saveDocument(
           collectionId: invoicesCollectionId,
@@ -2020,27 +2745,53 @@ class DrivePdfReconnectWorkflow {
           collectionId: ordersCollectionId,
           docId: docId,
         );
-        final existingInv = invoiceDocById[docId];
-        if (existingInv != null) {
-          existingInv.addAll(migratedData);
-        } else {
-          invoicesDocs.add(migratedData);
-          invoiceDocById[docId] = migratedData;
+        for (final pm in matchingPaymentsToRelink) {
+          final pmId = pm['id']!.toString().trim();
+          await _gateway.saveDocument(
+            collectionId: 'payment/matched/records',
+            docId: pmId,
+            data: {
+              'orderCollection': invoicesCollectionId,
+              'lastUpdated': nowIso,
+            },
+          );
+          pm['orderCollection'] = invoicesCollectionId;
+          pm['lastUpdated'] = nowIso;
         }
-        if (parentId.isNotEmpty && orderDocById.containsKey(parentId)) {
+        print(
+            'Moved invoice $docId from $ordersCollectionId -> $invoicesCollectionId (category=$category, parent=$parentId)');
+      }
+
+      final existingInv = invoiceDocById[docId];
+      if (existingInv != null) {
+        existingInv.addAll(migratedData);
+      } else {
+        workingInvoicesDocs.add(migratedData);
+        invoiceDocById[docId] = migratedData;
+      }
+      if (parentId.isNotEmpty && orderDocById.containsKey(parentId)) {
+        final parentDoc = orderDocById[parentId]!;
+        final rel = (parentDoc['relatedInvoiceIds'] as List<dynamic>?)
+                ?.map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toList() ??
+            <String>[];
+        if (!rel.contains(docId)) rel.add(docId);
+        if (!dryRun) {
           await _linkInvoiceToParentTruck(
-            ordersDocs: ordersDocs,
+            ordersDocs: workingOrdersDocs,
             ordersCollectionId: ordersCollectionId,
             parentTruckId: parentId,
             invoiceId: docId,
             isRentacar: isRentacar,
             nowIso: nowIso,
           );
+        } else {
+          parentDoc['relatedInvoiceIds'] = rel;
+          if (isRentacar) parentDoc['rentacarInvoiceId'] = docId;
         }
-        migratedOrderIdsToRemove.add(docId);
-        print(
-            'Moved invoice $docId from $ordersCollectionId -> $invoicesCollectionId (category=$category)');
       }
+      migratedOrderIdsToRemove.add(docId);
 
       migratedResults.add(
         MigratedInvoiceResult(
@@ -2056,14 +2807,14 @@ class DrivePdfReconnectWorkflow {
       );
     }
 
-    if (!dryRun && migratedOrderIdsToRemove.isNotEmpty) {
-      ordersDocs.removeWhere(
+    if (migratedOrderIdsToRemove.isNotEmpty) {
+      workingOrdersDocs.removeWhere(
         (d) => migratedOrderIdsToRemove.contains(d['id']?.toString().trim()),
       );
     }
 
     // Case B: truck 予約 (capsuleType != 'invoice') に埋め込まれている領収書・PDF フィールドを invoices へ抽出
-    for (final truckDoc in List<Map<String, dynamic>>.from(ordersDocs)) {
+    for (final truckDoc in List<Map<String, dynamic>>.from(workingOrdersDocs)) {
       final truckId = truckDoc['id']?.toString().trim() ?? '';
       if (truckId.isEmpty) continue;
       final type = truckDoc['capsuleType']?.toString().trim() ?? 'truck';
@@ -2108,7 +2859,7 @@ class DrivePdfReconnectWorkflow {
 
       // 既に invoices に同じ Drive ID または同一親トラックの rentacar invoice があるか探す
       Map<String, dynamic>? existingTargetInv;
-      for (final inv in invoicesDocs) {
+      for (final inv in workingInvoicesDocs) {
         final invDriveIds = extractDriveFileIdsFromValue({
           'pdfUrl': inv['pdfUrl'],
           'imageUrl': inv['imageUrl'],
@@ -2134,11 +2885,16 @@ class DrivePdfReconnectWorkflow {
             _parsePositiveInt(existingTargetInv['totalAmount']) ??
                 _parsePositiveInt(existingTargetInv['price']) ??
                 0;
+        final existingUrl = existingTargetInv['url']?.toString().trim() ?? '';
         final mergedInvData = <String, dynamic>{
           'invoiceCategory': 'rentacar',
           'parentOrderId': truckId,
           'relatedOrderId': truckId,
           'reservationNumber': truckId,
+          if (normalizedBaseUrl.isNotEmpty &&
+              (existingUrl.isEmpty ||
+                  !existingUrl.endsWith('/order/$targetInvId')))
+            'url': '$normalizedBaseUrl/order/$targetInvId',
           if (embeddedPdfUrl.isNotEmpty &&
               (existingTargetInv['pdfUrl']?.toString().trim() ?? '').isEmpty)
             'pdfUrl': embeddedPdfUrl,
@@ -2185,6 +2941,11 @@ class DrivePdfReconnectWorkflow {
           existingRelated.add(targetInvId);
         }
 
+        final truckCleanData = <String, dynamic>{
+          'relatedInvoiceIds': existingRelated,
+          'rentacarInvoiceId': targetInvId,
+          'lastUpdated': nowIso,
+        };
         if (dryRun) {
           print(
               '[DRY RUN] Would merge embedded receipt from truck $truckId into invoice $targetInvId and clean truck receipt fields');
@@ -2194,26 +2955,20 @@ class DrivePdfReconnectWorkflow {
             docId: targetInvId,
             data: mergedInvData,
           );
-          existingTargetInv.addAll(mergedInvData);
-
-          final truckCleanData = <String, dynamic>{
-            'relatedInvoiceIds': existingRelated,
-            'rentacarInvoiceId': targetInvId,
-            'lastUpdated': nowIso,
-          };
           await _gateway.saveDocument(
             collectionId: ordersCollectionId,
             docId: truckId,
             data: truckCleanData,
             fieldsToDelete: _legacyEmbeddedReceiptFields,
           );
-          for (final f in _legacyEmbeddedReceiptFields) {
-            truckDoc.remove(f);
-          }
-          truckDoc.addAll(truckCleanData);
           print(
               'Merged embedded receipt from truck $truckId into invoice $targetInvId and cleaned truck fields');
         }
+        existingTargetInv.addAll(mergedInvData);
+        for (final f in _legacyEmbeddedReceiptFields) {
+          truckDoc.remove(f);
+        }
+        truckDoc.addAll(truckCleanData);
 
         migratedResults.add(
           MigratedInvoiceResult(
@@ -2249,7 +3004,9 @@ class DrivePdfReconnectWorkflow {
           'reserver': truckDoc['reserver']?.toString().trim() ?? '',
           'myCompany': resolvedCompany,
           'BGColor': truckDoc['BGColor']?.toString() ?? '',
-          'url': baseUrl.isNotEmpty ? '$baseUrl/order/$newInvoiceId' : '',
+          'url': normalizedBaseUrl.isNotEmpty
+              ? '$normalizedBaseUrl/order/$newInvoiceId'
+              : '',
           'isLineSent': true,
           'relatedInvoiceIds': <String>[],
           if (embeddedPdfUrl.isNotEmpty) 'pdfUrl': embeddedPdfUrl,
@@ -2279,6 +3036,11 @@ class DrivePdfReconnectWorkflow {
           existingRelated.add(newInvoiceId);
         }
 
+        final truckCleanData = <String, dynamic>{
+          'relatedInvoiceIds': existingRelated,
+          'rentacarInvoiceId': newInvoiceId,
+          'lastUpdated': nowIso,
+        };
         if (dryRun) {
           print(
               '[DRY RUN] Would extract embedded receipt from truck $truckId -> new invoice $newInvoiceId in $invoicesCollectionId');
@@ -2288,27 +3050,21 @@ class DrivePdfReconnectWorkflow {
             docId: newInvoiceId,
             data: newInvoiceData,
           );
-          invoicesDocs.add(newInvoiceData);
-          invoiceDocById[newInvoiceId] = newInvoiceData;
-
-          final truckCleanData = <String, dynamic>{
-            'relatedInvoiceIds': existingRelated,
-            'rentacarInvoiceId': newInvoiceId,
-            'lastUpdated': nowIso,
-          };
           await _gateway.saveDocument(
             collectionId: ordersCollectionId,
             docId: truckId,
             data: truckCleanData,
             fieldsToDelete: _legacyEmbeddedReceiptFields,
           );
-          for (final f in _legacyEmbeddedReceiptFields) {
-            truckDoc.remove(f);
-          }
-          truckDoc.addAll(truckCleanData);
           print(
               'Extracted embedded receipt from truck $truckId -> new invoice $newInvoiceId in $invoicesCollectionId');
         }
+        workingInvoicesDocs.add(newInvoiceData);
+        invoiceDocById[newInvoiceId] = newInvoiceData;
+        for (final f in _legacyEmbeddedReceiptFields) {
+          truckDoc.remove(f);
+        }
+        truckDoc.addAll(truckCleanData);
 
         migratedResults.add(
           MigratedInvoiceResult(
@@ -2325,7 +3081,736 @@ class DrivePdfReconnectWorkflow {
       }
     }
 
-    return migratedResults;
+    return (
+      results: migratedResults,
+      workingOrdersDocs: workingOrdersDocs,
+      workingInvoicesDocs: workingInvoicesDocs,
+    );
+  }
+
+  Future<Map<String, dynamic>?> _findExistingInvoiceBySlipNo({
+    required String slipNo,
+    required Set<String> candidateDates,
+    required int candidateAmount,
+    required List<Map<String, dynamic>> invoicesDocs,
+    required Directory tmpDir,
+    required Map<String, File> downloadedPdfsByFileId,
+    required Map<String, PdfRentalMetadata> pdfMetaCacheByFileId,
+  }) async {
+    final targetSlip = slipNo.trim().toUpperCase();
+    if (targetSlip.isEmpty) return null;
+
+    // Pass 1: 保存済み slipNo フィールドでの直接一致
+    for (final doc in invoicesDocs) {
+      final docSlip = doc['slipNo']?.toString().trim().toUpperCase() ?? '';
+      if (docSlip.isNotEmpty && docSlip == targetSlip) {
+        return doc;
+      }
+    }
+
+    // Pass 2: 日付または金額が一致する既存 invoice の PDF メタ情報をキャッシュ経由で確認
+    for (final doc in invoicesDocs) {
+      final pdfUrl = doc['pdfUrl']?.toString().trim() ?? '';
+      final pdfFileId = extractDriveFileId(pdfUrl);
+      if (pdfFileId == null || pdfFileId.isEmpty) continue;
+
+      final docDates = <String>{
+        for (final field in const [
+          'date',
+          'invoiceDate',
+          'departureDate',
+          'returnDate',
+        ])
+          if (normalizeDateString(doc[field]?.toString() ?? '').isNotEmpty)
+            normalizeDateString(doc[field]?.toString() ?? ''),
+      };
+      final docAmount = (doc['totalAmount'] is int)
+          ? doc['totalAmount'] as int
+          : (_parsePositiveInt(doc['price']?.toString() ?? '') ?? 0);
+
+      final dateMatches = candidateDates.isEmpty ||
+          docDates.any((d) => candidateDates.contains(d));
+      final amountMatches = candidateAmount > 0 && docAmount == candidateAmount;
+      if (!dateMatches && !amountMatches) continue;
+
+      var meta = pdfMetaCacheByFileId[pdfFileId];
+      if (meta == null) {
+        try {
+          var localPdf = downloadedPdfsByFileId[pdfFileId];
+          if (localPdf == null || !await localPdf.exists()) {
+            localPdf = File(path.join(tmpDir.path, '$pdfFileId.pdf'));
+            await _gateway.downloadPdf(
+              fileId: pdfFileId,
+              destination: localPdf,
+            );
+            downloadedPdfsByFileId[pdfFileId] = localPdf;
+          }
+          final mechanical = await _gateway.extractInvoiceMechanical(
+            localPdf,
+            enableTesseractFallback: false,
+          );
+          meta = extractPdfRentalMetadata(mechanical.rawText);
+          pdfMetaCacheByFileId[pdfFileId] = meta;
+        } catch (_) {
+          continue;
+        }
+      }
+      if (meta.slipNo.trim().toUpperCase() == targetSlip) {
+        return doc;
+      }
+    }
+    return null;
+  }
+
+  /// PDF の車種（車の型・クラス）・貸渡開始日/返却日・Slip No を用いて rentacar invoice ↔ トラック予約を再紐付けする
+  Future<List<VehicleRelinkResult>> _relinkRentacarInvoicesByVehicleType({
+    required List<Map<String, dynamic>> ordersDocs,
+    required List<Map<String, dynamic>> invoicesDocs,
+    required List<DrivePdfFile> drivePdfs,
+    required List<DrivePdfFile> driveImages,
+    required String ordersCollectionId,
+    required String invoicesCollectionId,
+    required String baseUrl,
+    required Directory tmpDir,
+    required Map<String, File> downloadedPdfsByFileId,
+    required Map<String, PdfRentalMetadata> pdfMetaCacheByFileId,
+    required bool dryRun,
+  }) async {
+    final pdfById = {for (final pdf in drivePdfs) pdf.id: pdf};
+    final truckById = <String, Map<String, dynamic>>{};
+    for (final doc in ordersDocs) {
+      final type = doc['capsuleType']?.toString().trim() ?? 'truck';
+      if (type == 'invoice') continue;
+      final id = doc['id']?.toString().trim() ?? '';
+      if (id.isNotEmpty) {
+        truckById[id] = doc;
+      }
+    }
+
+    final normalizedBaseUrl = baseUrl.trim().replaceFirst(RegExp(r'/+$'), '');
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final metaByInvoiceId = <String, PdfRentalMetadata>{};
+    final rentacarInvoices = <Map<String, dynamic>>[];
+
+    Future<void> maybeAttachMissingImage(Map<String, dynamic> inv) async {
+      final invId = inv['id']?.toString().trim() ?? '';
+      if (invId.isEmpty) return;
+      final curImageUrl = inv['imageUrl']?.toString().trim() ?? '';
+      if (curImageUrl.isNotEmpty || driveImages.isEmpty) return;
+      final pdfUrl = inv['pdfUrl']?.toString().trim() ?? '';
+      final pdfFileId = extractDriveFileId(pdfUrl);
+      if (pdfFileId == null || pdfFileId.isEmpty) return;
+
+      final pdfMeta = pdfById[pdfFileId] ??
+          DrivePdfFile(
+            id: pdfFileId,
+            name: inv['objectName']?.toString().trim() ?? '$invId.pdf',
+            webViewLink: pdfUrl,
+          );
+      final matchingImg = findMatchingDriveImage(
+        pdfFile: pdfMeta,
+        driveImages: driveImages,
+      );
+      if (matchingImg == null) return;
+      if (dryRun) {
+        print(
+            '[DRY RUN] Would attach matching Drive image ${matchingImg.name} (${matchingImg.id}) -> $invoicesCollectionId/$invId');
+        inv['imageUrl'] = matchingImg.webViewLink;
+      } else {
+        try {
+          final imgLink = await _gateway.ensurePublicWebViewLink(matchingImg.id);
+          await _gateway.saveDocument(
+            collectionId: invoicesCollectionId,
+            docId: invId,
+            data: {'imageUrl': imgLink, 'lastUpdated': nowIso},
+          );
+          inv['imageUrl'] = imgLink;
+          print(
+              'Attached matching Drive image ${matchingImg.name} (${matchingImg.id}) -> $invoicesCollectionId/$invId');
+        } catch (e) {
+          print('Failed to attach matching Drive image to $invId: $e');
+        }
+      }
+    }
+
+    // 1. すべての rentacar invoice から PDF 車両メタ情報を抽出し、移行済み分は不足 JPG も補完
+    for (final inv in invoicesDocs) {
+      final invId = inv['id']?.toString().trim() ?? '';
+      if (invId.isEmpty) continue;
+      final type = inv['capsuleType']?.toString().trim() ?? '';
+      if (type != 'invoice') continue;
+      if (!_isRentacarInvoiceDoc(inv, pdfById)) continue;
+
+      rentacarInvoices.add(inv);
+
+      if (inv['migratedFromOrders'] == true) {
+        await maybeAttachMissingImage(inv);
+      }
+
+      final pdfUrl = inv['pdfUrl']?.toString().trim() ?? '';
+      final pdfFileId = extractDriveFileId(pdfUrl);
+      if (pdfFileId == null || pdfFileId.isEmpty) {
+        metaByInvoiceId[invId] = const PdfRentalMetadata();
+        continue;
+      }
+
+      try {
+        final cachedMeta = pdfMetaCacheByFileId[pdfFileId];
+        if (cachedMeta != null) {
+          metaByInvoiceId[invId] = cachedMeta;
+        } else {
+          var localPdf = downloadedPdfsByFileId[pdfFileId];
+          if (localPdf == null || !await localPdf.exists()) {
+            localPdf = File(path.join(tmpDir.path, '$pdfFileId.pdf'));
+            await _gateway.downloadPdf(fileId: pdfFileId, destination: localPdf);
+            downloadedPdfsByFileId[pdfFileId] = localPdf;
+          }
+          final mechanical = await _gateway.extractInvoiceMechanical(
+            localPdf,
+            enableTesseractFallback: false,
+          );
+          final parsedMeta = extractPdfRentalMetadata(mechanical.rawText);
+          pdfMetaCacheByFileId[pdfFileId] = parsedMeta;
+          metaByInvoiceId[invId] = parsedMeta;
+        }
+      } catch (e) {
+        print('PDF rental metadata extraction skipped for $invId ($pdfFileId): $e');
+        metaByInvoiceId[invId] = const PdfRentalMetadata();
+      }
+    }
+
+    if (rentacarInvoices.isEmpty || truckById.isEmpty) {
+      return const [];
+    }
+
+    String extractTimeMinutesStr(String raw) {
+      final m = RegExp(r'(\d{1,2}):(\d{2})').firstMatch(_toAsciiNormalized(raw));
+      if (m == null) return '';
+      return '${m.group(1)!.padLeft(2, '0')}:${m.group(2)}';
+    }
+
+    int? parseTimeMinutes(String hhmm) {
+      final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(hhmm.trim());
+      if (m == null) return null;
+      return int.parse(m.group(1)!) * 60 + int.parse(m.group(2)!);
+    }
+
+    // 複数トラックから重複参照されている invoice ID を検出（古リンク掃除・再評価対象）
+    final referencingTrucksByInvoiceId = <String, Set<String>>{};
+    for (final entry in truckById.entries) {
+      final tId = entry.key;
+      final tDoc = entry.value;
+      final relIds = (tDoc['relatedInvoiceIds'] as List<dynamic>?)
+              ?.map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty) ??
+          const <String>[];
+      for (final id in relIds) {
+        referencingTrucksByInvoiceId
+            .putIfAbsent(id, () => <String>{})
+            .add(tId);
+      }
+      final rentId = tDoc['rentacarInvoiceId']?.toString().trim() ?? '';
+      if (rentId.isNotEmpty) {
+        referencingTrucksByInvoiceId
+            .putIfAbsent(rentId, () => <String>{})
+            .add(tId);
+      }
+    }
+
+    // トラックごとの紐付け状況から、複数異なる Slip が競合している親トラックを検出
+    final slipKeysByParent = <String, Set<String>>{};
+    for (final inv in rentacarInvoices) {
+      final invId = inv['id']!.toString().trim();
+      final curParent = inv['parentOrderId']?.toString().trim() ?? '';
+      if (curParent.isEmpty || !truckById.containsKey(curParent)) continue;
+      final meta = metaByInvoiceId[invId] ?? const PdfRentalMetadata();
+      final slipKey = meta.slipNo.isNotEmpty ? 'slip:${meta.slipNo}' : 'inv:$invId';
+      slipKeysByParent.putIfAbsent(curParent, () => <String>{}).add(slipKey);
+    }
+
+    // 2. 再紐付けが必要な invoice と、既に妥当で競合のない固定 invoice を分類
+    final occupiedTruckSlip = <String, String>{};
+    final toAssign = <Map<String, dynamic>>[];
+
+    for (final inv in rentacarInvoices) {
+      final invId = inv['id']!.toString().trim();
+      final curParent = inv['parentOrderId']?.toString().trim() ?? '';
+      final meta = metaByInvoiceId[invId] ?? const PdfRentalMetadata();
+
+      bool needsRelink = false;
+      if (curParent.isEmpty || !truckById.containsKey(curParent)) {
+        needsRelink = true;
+      } else {
+        final truck = truckById[curParent]!;
+        final truckCarType = truck['carType']?.toString().trim() ?? '';
+        final truckDepDate = normalizeDateString(
+          (truck['departureDate']?.toString().trim() ?? '').isNotEmpty
+              ? truck['departureDate'].toString()
+              : (truck['date']?.toString() ?? ''),
+        );
+        if ((slipKeysByParent[curParent]?.length ?? 0) > 1) {
+          needsRelink = true;
+        } else if (meta.displayCarType.isNotEmpty &&
+            truckCarType.isNotEmpty &&
+            !carTypesCompatible(truckCarType, meta)) {
+          needsRelink = true;
+        } else if (meta.departureDate.isNotEmpty &&
+            truckDepDate.isNotEmpty &&
+            meta.departureDate != truckDepDate) {
+          needsRelink = true;
+        } else if ((referencingTrucksByInvoiceId[invId]?.length ?? 0) > 1) {
+          needsRelink = true;
+        }
+      }
+
+      if (needsRelink) {
+        toAssign.add(inv);
+      } else {
+        final slipKey =
+            meta.slipNo.isNotEmpty ? 'slip:${meta.slipNo}' : 'inv:$invId';
+        occupiedTruckSlip[curParent] = slipKey;
+      }
+    }
+
+    final relinkResults = <VehicleRelinkResult>[];
+
+    if (toAssign.isNotEmpty) {
+
+    // 同一 Slip No の重複領収書を同じグループにまとめる
+    final groupsByKey = <String, List<Map<String, dynamic>>>{};
+    for (final inv in toAssign) {
+      final invId = inv['id']!.toString().trim();
+      final meta = metaByInvoiceId[invId] ?? const PdfRentalMetadata();
+      final groupKey =
+          meta.slipNo.isNotEmpty ? 'slip:${meta.slipNo}' : 'inv:$invId';
+      groupsByKey.putIfAbsent(groupKey, () => <Map<String, dynamic>>[]).add(inv);
+    }
+
+    bool isAluminum2tFamilyFallback(
+      String truckCarType,
+      PdfRentalMetadata meta,
+    ) {
+      const aluminum2tFamily = {'alum_2t', 'alum_2t_long'};
+      final pdfCanon = resolvePdfCanonicalCarType(meta);
+      final truckCanon = normalizeCarTypeCanonical(truckCarType);
+      return pdfCanon != null &&
+          truckCanon != null &&
+          aluminum2tFamily.contains(pdfCanon) &&
+          aluminum2tFamily.contains(truckCanon);
+    }
+
+    int? scoreCandidate({
+      required String groupKey,
+      required Map<String, dynamic> inv,
+      required PdfRentalMetadata meta,
+      required String truckId,
+      required Map<String, dynamic> truck,
+      bool allowAluminum2tFallback = false,
+    }) {
+      final occ = occupiedTruckSlip[truckId];
+      if (occ != null && occ != groupKey) {
+        return null;
+      }
+
+      final truckDepDate = normalizeDateString(
+        (truck['departureDate']?.toString().trim() ?? '').isNotEmpty
+            ? truck['departureDate'].toString()
+            : (truck['date']?.toString() ?? ''),
+      );
+      final truckMainDate = normalizeDateString(truck['date']?.toString() ?? '');
+      final truckRetDate =
+          normalizeDateString(truck['returnDate']?.toString() ?? '');
+
+      int dateScore = 0;
+      if (meta.departureDate.isNotEmpty) {
+        final depMatch = truckDepDate == meta.departureDate ||
+            truckMainDate == meta.departureDate;
+        if (!depMatch) return null;
+        final retMatches = truckRetDate.isNotEmpty &&
+            (meta.returnDate == truckRetDate ||
+                meta.planToReturnDate == truckRetDate);
+        dateScore = retMatches ? 3000 : 2000;
+      } else {
+        final invDate = normalizeDateString(
+          (inv['invoiceDate']?.toString().trim() ?? '').isNotEmpty
+              ? inv['invoiceDate'].toString()
+              : (inv['date']?.toString() ?? ''),
+        );
+        if (invDate.isEmpty) return null;
+        if (invDate != truckDepDate &&
+            invDate != truckMainDate &&
+            invDate != truckRetDate) {
+          return null;
+        }
+        dateScore = 1000;
+      }
+
+      final truckCarType = truck['carType']?.toString().trim() ?? '';
+      final strictCompatible = carTypesCompatible(truckCarType, meta);
+      if (!strictCompatible &&
+          !(allowAluminum2tFallback &&
+              isAluminum2tFamilyFallback(truckCarType, meta))) {
+        return null;
+      }
+
+      final pdfCanon = resolvePdfCanonicalCarType(meta);
+      final truckCanon = normalizeCarTypeCanonical(truckCarType);
+      final carTypeScore =
+          (pdfCanon != null && truckCanon != null && pdfCanon == truckCanon)
+              ? 1000
+              : 0;
+
+      final occBonus = (occ == groupKey) ? 6000 : 5000;
+      int timePenalty = 0;
+      final pdfMins = parseTimeMinutes(meta.departureTime);
+      final truckMins = parseTimeMinutes(
+        extractTimeMinutesStr(truck['departureDate']?.toString() ?? ''),
+      );
+      if (pdfMins != null && truckMins != null) {
+        timePenalty = (pdfMins - truckMins).abs();
+      }
+      final prevBonus =
+          (inv['parentOrderId']?.toString().trim() ?? '') == truckId ? 10 : 0;
+
+      final migratedFrom =
+          inv['migratedFromOrderId']?.toString().trim() ?? '';
+      int migratedScore = 0;
+      if (migratedFrom == truckId) {
+        migratedScore = 300;
+      } else if (migratedFrom.isNotEmpty && truckById.containsKey(migratedFrom)) {
+        migratedScore = -300;
+      }
+
+      final invAmount = (inv['totalAmount'] is int)
+          ? inv['totalAmount'] as int
+          : (_parsePositiveInt(inv['price']?.toString() ?? '') ?? 0);
+      final truckPrice = _parsePositiveInt(truck['price']?.toString() ?? '') ?? 0;
+      final priceScore = (invAmount > 0 && invAmount == truckPrice) ? 200 : 0;
+
+      return occBonus +
+          dateScore +
+          carTypeScore +
+          migratedScore +
+          priceScore +
+          prevBonus -
+          timePenalty;
+    }
+
+    // MRV（制約の強いグループ優先）で 1対1 割り当て（厳密一致 Pass 1 -> 2t系配車グレード変更フォールバック Pass 2）
+    final assignedTruckByGroup = <String, String>{};
+    final truckIdsSorted = truckById.keys.toList()..sort();
+
+    List<String> assignKeys({
+      required List<String> keysToAssign,
+      required bool allowAluminum2tFallback,
+    }) {
+      final remainingKeys = List<String>.from(keysToAssign)..sort();
+      final unassignedKeys = <String>[];
+
+      while (remainingKeys.isNotEmpty) {
+        String? pickedKey;
+        List<({String truckId, int score})> pickedCandidates = const [];
+        int pickedBestScore = -999999999;
+
+        for (final key in remainingKeys) {
+          final repInv = groupsByKey[key]!.first;
+          final repId = repInv['id']!.toString().trim();
+          final meta = metaByInvoiceId[repId] ?? const PdfRentalMetadata();
+
+          final candidates = <({String truckId, int score})>[];
+          for (final tId in truckIdsSorted) {
+            final s = scoreCandidate(
+              groupKey: key,
+              inv: repInv,
+              meta: meta,
+              truckId: tId,
+              truck: truckById[tId]!,
+              allowAluminum2tFallback: allowAluminum2tFallback,
+            );
+            if (s != null) {
+              candidates.add((truckId: tId, score: s));
+            }
+          }
+          candidates.sort((a, b) {
+            final cmp = b.score.compareTo(a.score);
+            if (cmp != 0) return cmp;
+            return a.truckId.compareTo(b.truckId);
+          });
+          final bestScore =
+              candidates.isNotEmpty ? candidates.first.score : -999999999;
+
+          if (pickedKey == null ||
+              candidates.length < pickedCandidates.length ||
+              (candidates.length == pickedCandidates.length &&
+                  bestScore > pickedBestScore)) {
+            pickedKey = key;
+            pickedCandidates = candidates;
+            pickedBestScore = bestScore;
+            if (candidates.isEmpty) break;
+          }
+        }
+
+        if (pickedKey == null) break;
+        remainingKeys.remove(pickedKey);
+        if (pickedCandidates.isEmpty) {
+          unassignedKeys.add(pickedKey);
+          continue;
+        }
+
+        final chosenTruckId = pickedCandidates.first.truckId;
+        assignedTruckByGroup[pickedKey] = chosenTruckId;
+        occupiedTruckSlip[chosenTruckId] = pickedKey;
+      }
+
+      return unassignedKeys;
+    }
+
+    final fallbackKeys = assignKeys(
+      keysToAssign: groupsByKey.keys.toList(),
+      allowAluminum2tFallback: false,
+    );
+    if (fallbackKeys.isNotEmpty) {
+      assignKeys(
+        keysToAssign: fallbackKeys,
+        allowAluminum2tFallback: true,
+      );
+    }
+
+    // 3. 割り当て結果を反映し、旧親トラックのリンク掃除と新親トラックへの紐付けを実施
+    for (final entry in assignedTruckByGroup.entries) {
+      final newParentId = entry.value;
+      final newParentDoc = truckById[newParentId]!;
+      final newTruckCarType = newParentDoc['carType']?.toString().trim() ?? '';
+      final newTruckObjName =
+          newParentDoc['objectName']?.toString().trim() ?? '';
+
+      for (final inv in groupsByKey[entry.key]!) {
+        final invId = inv['id']!.toString().trim();
+        final oldParentId = inv['parentOrderId']?.toString().trim() ?? '';
+        final meta = metaByInvoiceId[invId] ?? const PdfRentalMetadata();
+        final resolvedCarType = meta.displayCarType;
+
+        if (oldParentId == newParentId) {
+          // 親は変わらなくても車型/Slipメタが未設定なら補完
+          final needsMetaEnrich =
+              (inv['carType']?.toString().trim() ?? '').isEmpty &&
+                  resolvedCarType.isNotEmpty;
+          if (needsMetaEnrich && !dryRun) {
+            await _gateway.saveDocument(
+              collectionId: invoicesCollectionId,
+              docId: invId,
+              data: {
+                'carType': resolvedCarType,
+                if (meta.slipNo.isNotEmpty) 'slipNo': meta.slipNo,
+                if (meta.departureDate.isNotEmpty)
+                  'departureDate': meta.departureDate,
+                if (meta.returnDate.isNotEmpty) 'returnDate': meta.returnDate,
+                'lastUpdated': nowIso,
+              },
+            );
+          }
+          continue;
+        }
+
+        // 旧親トラックから invoiceId 参照を外す
+        if (oldParentId.isNotEmpty && truckById.containsKey(oldParentId)) {
+          final oldParentDoc = truckById[oldParentId]!;
+          final oldRel = (oldParentDoc['relatedInvoiceIds'] as List<dynamic>?)
+                  ?.map((e) => e.toString().trim())
+                  .where((e) => e.isNotEmpty && e != invId)
+                  .toList() ??
+              <String>[];
+          final oldRentacarId =
+              oldParentDoc['rentacarInvoiceId']?.toString().trim() ?? '';
+          String? replacementRentacarId;
+          final fieldsToDelete = <String>[];
+          if (oldRentacarId == invId) {
+            final remainingForOld = invoicesDocs.where((other) {
+              final oId = other['id']?.toString().trim() ?? '';
+              return oId != invId &&
+                  (other['parentOrderId']?.toString().trim() ?? '') ==
+                      oldParentId &&
+                  _isRentacarInvoiceDoc(other, pdfById);
+            }).toList();
+            if (remainingForOld.isNotEmpty) {
+              replacementRentacarId = remainingForOld.first['id']?.toString().trim();
+            } else {
+              fieldsToDelete.add('rentacarInvoiceId');
+            }
+          }
+          if (!dryRun) {
+            await _gateway.saveDocument(
+              collectionId: ordersCollectionId,
+              docId: oldParentId,
+              data: {
+                'relatedInvoiceIds': oldRel,
+                if (replacementRentacarId != null &&
+                    replacementRentacarId.isNotEmpty)
+                  'rentacarInvoiceId': replacementRentacarId,
+                'lastUpdated': nowIso,
+              },
+              fieldsToDelete: fieldsToDelete,
+            );
+          }
+          oldParentDoc['relatedInvoiceIds'] = oldRel;
+          if (fieldsToDelete.contains('rentacarInvoiceId')) {
+            oldParentDoc.remove('rentacarInvoiceId');
+          } else if (replacementRentacarId != null &&
+              replacementRentacarId.isNotEmpty) {
+            oldParentDoc['rentacarInvoiceId'] = replacementRentacarId;
+          }
+        }
+
+        final curObjName = inv['objectName']?.toString().trim() ?? '';
+        final isGenericObj = curObjName.isEmpty ||
+            curObjName == '対応した行事がわかりません' ||
+            curObjName.startsWith('Invoice_') ||
+            curObjName.startsWith('ご利用明細書');
+        final curUrl = inv['url']?.toString().trim() ?? '';
+
+        final invUpdate = <String, dynamic>{
+          'parentOrderId': newParentId,
+          'relatedOrderId': newParentId,
+          'reservationNumber': newParentId,
+          if (resolvedCarType.isNotEmpty) 'carType': resolvedCarType,
+          if (meta.slipNo.isNotEmpty) 'slipNo': meta.slipNo,
+          if (meta.departureDate.isNotEmpty) 'departureDate': meta.departureDate,
+          if (meta.returnDate.isNotEmpty) 'returnDate': meta.returnDate,
+          if (isGenericObj &&
+              newTruckObjName.isNotEmpty &&
+              newTruckObjName != '対応した行事がわかりません')
+            'objectName': newTruckObjName,
+          if (normalizedBaseUrl.isNotEmpty &&
+              (curUrl.isEmpty || !curUrl.endsWith('/order/$invId')))
+            'url': '$normalizedBaseUrl/order/$invId',
+          'lastUpdated': nowIso,
+        };
+
+        if (dryRun) {
+          print(
+              '[DRY RUN] Would re-link rentacar invoice $invId (${meta.displayCarType}, dep=${meta.departureDate}, slip=${meta.slipNo}) -> truck $newParentId ($newTruckCarType) [prev=$oldParentId]');
+        } else {
+          await _gateway.saveDocument(
+            collectionId: invoicesCollectionId,
+            docId: invId,
+            data: invUpdate,
+          );
+          await _linkInvoiceToParentTruck(
+            ordersDocs: ordersDocs,
+            ordersCollectionId: ordersCollectionId,
+            parentTruckId: newParentId,
+            invoiceId: invId,
+            isRentacar: true,
+            nowIso: nowIso,
+          );
+          print(
+              'Re-linked rentacar invoice $invId (${meta.displayCarType}, dep=${meta.departureDate}, slip=${meta.slipNo}) -> truck $newParentId ($newTruckCarType) [prev=$oldParentId]');
+        }
+        inv.addAll(invUpdate);
+        await maybeAttachMissingImage(inv);
+
+        relinkResults.add(
+          VehicleRelinkResult(
+            invoiceId: invId,
+            prevParentOrderId: oldParentId,
+            newParentOrderId: newParentId,
+            pdfCarType: resolvedCarType,
+            truckCarType: newTruckCarType,
+            departureDate: meta.departureDate,
+            slipNo: meta.slipNo,
+            dryRun: dryRun,
+          ),
+        );
+      }
+    }
+    }
+
+    // 4. 全トラックの relatedInvoiceIds / rentacarInvoiceId と invoices.parentOrderId を横断整合
+    final authoritativeParentByInvoiceId = <String, String>{};
+    final rentacarInvoiceIds = <String>{};
+    for (final inv in invoicesDocs) {
+      final invId = inv['id']?.toString().trim() ?? '';
+      if (invId.isEmpty) continue;
+      if ((inv['capsuleType']?.toString().trim() ?? '') != 'invoice') continue;
+      authoritativeParentByInvoiceId[invId] =
+          inv['parentOrderId']?.toString().trim() ?? '';
+      if (_isRentacarInvoiceDoc(inv, pdfById)) {
+        rentacarInvoiceIds.add(invId);
+      }
+    }
+
+    for (final entry in truckById.entries) {
+      final truckId = entry.key;
+      final truckDoc = entry.value;
+      final curRelIds = (truckDoc['relatedInvoiceIds'] as List<dynamic>?)
+              ?.map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList() ??
+          const <String>[];
+      final curRentacarId =
+          truckDoc['rentacarInvoiceId']?.toString().trim() ?? '';
+
+      final desiredRelIds = <String>[];
+      for (final id in curRelIds) {
+        final authParent = authoritativeParentByInvoiceId[id];
+        if (authParent != null && authParent != truckId) continue;
+        if (!desiredRelIds.contains(id)) desiredRelIds.add(id);
+      }
+      for (final invEntry in authoritativeParentByInvoiceId.entries) {
+        if (invEntry.value == truckId && !desiredRelIds.contains(invEntry.key)) {
+          desiredRelIds.add(invEntry.key);
+        }
+      }
+
+      final desiredRentacarIds = desiredRelIds
+          .where((id) => rentacarInvoiceIds.contains(id))
+          .toList();
+      final desiredRentacarId = desiredRentacarIds.contains(curRentacarId)
+          ? curRentacarId
+          : (desiredRentacarIds.isNotEmpty ? desiredRentacarIds.first : '');
+
+      final relChanged = curRelIds.length != desiredRelIds.length ||
+          !List.generate(curRelIds.length, (i) => curRelIds[i] == desiredRelIds[i])
+              .every((same) => same);
+      final rentacarChanged = curRentacarId != desiredRentacarId;
+
+      if (!relChanged && !rentacarChanged) continue;
+
+      final fieldsToDelete = <String>[];
+      if (curRentacarId.isNotEmpty && desiredRentacarId.isEmpty) {
+        fieldsToDelete.add('rentacarInvoiceId');
+      }
+
+      if (dryRun) {
+        print(
+            '[DRY RUN] Would reconcile truck $truckId references: relatedInvoiceIds=$desiredRelIds'
+            '${desiredRentacarId.isNotEmpty ? ', rentacarInvoiceId=$desiredRentacarId' : ' (clear rentacarInvoiceId)'}');
+      } else {
+        await _gateway.saveDocument(
+          collectionId: ordersCollectionId,
+          docId: truckId,
+          data: {
+            'relatedInvoiceIds': desiredRelIds,
+            if (desiredRentacarId.isNotEmpty)
+              'rentacarInvoiceId': desiredRentacarId,
+            'lastUpdated': nowIso,
+          },
+          fieldsToDelete: fieldsToDelete,
+        );
+        print(
+            'Reconciled truck $truckId references: relatedInvoiceIds=$desiredRelIds'
+            '${desiredRentacarId.isNotEmpty ? ', rentacarInvoiceId=$desiredRentacarId' : ' (cleared rentacarInvoiceId)'}');
+      }
+
+      truckDoc['relatedInvoiceIds'] = desiredRelIds;
+      if (fieldsToDelete.contains('rentacarInvoiceId')) {
+        truckDoc.remove('rentacarInvoiceId');
+      } else if (desiredRentacarId.isNotEmpty) {
+        truckDoc['rentacarInvoiceId'] = desiredRentacarId;
+      }
+    }
+
+    return relinkResults;
   }
 
   /// invoices 内の PDF がある全ドキュメントに対して機械的 OCR で価格を再検証し、差異があれば確認する
@@ -2632,7 +4117,7 @@ class DrivePdfReconnectWorkflow {
       if (!isFromInvoicesCollection && type == 'invoice') {
         docWarnings.add('orders に capsuleType=invoice が残っています（invoices へ移行推奨）');
       }
-      if (!isFromInvoicesCollection && _hasLegacyEmbeddedReceipt(doc)) {
+      if (!isFromInvoicesCollection && type != 'invoice' && _hasLegacyEmbeddedReceipt(doc)) {
         docWarnings.add('orders のトラック予約に領収書/PDFフィールドが埋め込まれています');
       }
       if (isFromInvoicesCollection && type != 'invoice') {
@@ -2922,7 +4407,9 @@ class DrivePdfReconnectWorkflow {
         ReconnectAction.dryRunWouldCreateNew =>
           'badge-new',
         ReconnectAction.discardedDuplicate ||
-        ReconnectAction.dryRunWouldDiscardDuplicate =>
+        ReconnectAction.dryRunWouldDiscardDuplicate ||
+        ReconnectAction.skippedNonInvoice ||
+        ReconnectAction.skippedDuplicateSlip =>
           'badge-dry',
         ReconnectAction.failed => 'badge-fail',
       };
@@ -2988,6 +4475,7 @@ class DrivePdfReconnectWorkflow {
     <div class="card"><div class="label">Matched Existing</div><div class="value">$matchedExistingCount</div></div>
     <div class="card"><div class="label">New Entry</div><div class="value">$newEntryCount</div></div>
     <div class="card"><div class="label">Migrated to Invoices</div><div class="value">${summary.migratedToInvoicesCount}</div></div>
+    <div class="card"><div class="label">Vehicle Re-linked</div><div class="value">${summary.vehicleRelinkResults.length}</div></div>
     <div class="card"><div class="label">Price Mismatches</div><div class="value">${summary.priceMismatchCount}</div></div>
     <div class="card"><div class="label">Price Updated</div><div class="value">${summary.priceUpdatedCount}</div></div>
     <div class="card"><div class="label">Discarded Duplicates</div><div class="value">${summary.discardedDuplicatesCount}</div></div>
@@ -3040,6 +4528,35 @@ class DrivePdfReconnectWorkflow {
         <td>${links.isEmpty ? '-' : links}</td>
       </tr>''';
       }).join('\n')}
+    </tbody>
+  </table>
+
+  <h2 style="font-size:17px;margin:28px 0 12px;">Vehicle-Type &amp; Period Re-linked Rent-A-Car Invoices (${summary.vehicleRelinkResults.length})</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Status</th>
+        <th>Invoice ID</th>
+        <th>Prev Parent</th>
+        <th>New Truck ID</th>
+        <th>PDF Car Type</th>
+        <th>Truck carType</th>
+        <th>Departure</th>
+        <th>Slip No.</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${summary.vehicleRelinkResults.isEmpty ? '<tr><td colspan="8">No vehicle-type re-linking needed.</td></tr>' : summary.vehicleRelinkResults.map((v) => '''
+      <tr>
+        <td><span class="badge ${v.dryRun ? 'badge-dry' : 'badge-match'}">${v.dryRun ? 'dryRunWouldRelink' : 'relinked'}</span></td>
+        <td>${_escapeHtml(v.invoiceId)}</td>
+        <td>${_escapeHtml(v.prevParentOrderId.isNotEmpty ? v.prevParentOrderId : '-')}</td>
+        <td>${_escapeHtml(v.newParentOrderId)}</td>
+        <td>${_escapeHtml(v.pdfCarType.isNotEmpty ? v.pdfCarType : '-')}</td>
+        <td>${_escapeHtml(v.truckCarType.isNotEmpty ? v.truckCarType : '-')}</td>
+        <td>${_escapeHtml(v.departureDate.isNotEmpty ? v.departureDate : '-')}</td>
+        <td>${_escapeHtml(v.slipNo.isNotEmpty ? v.slipNo : '-')}</td>
+      </tr>''').join('\n')}
     </tbody>
   </table>
 

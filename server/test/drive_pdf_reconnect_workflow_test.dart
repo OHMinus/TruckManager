@@ -84,7 +84,10 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
   }
 
   @override
-  Future<MechanicalOcrResult> extractInvoiceMechanical(File pdfFile) async {
+  Future<MechanicalOcrResult> extractInvoiceMechanical(
+    File pdfFile, {
+    bool enableTesseractFallback = true,
+  }) async {
     final fileName = pdfFile.uri.pathSegments.last;
     final fileId = fileName.replaceAll('.pdf', '').replaceFirst('verify_', '');
     final override = mechanicalOcrByFileId[fileId];
@@ -1372,6 +1375,998 @@ void main() {
       expect(output.join('\n'), contains('現在の記録値 : ¥20000'));
       expect(output.join('\n'), contains('機械OCR抽出値: ¥27000'));
       expect(output.join('\n'), contains('正の整数を入力してください'));
+    });
+
+    test('migrates orders invoice with reverse parentOrderId lookup, url relink, and payment/matched/records update', () async {
+      final gateway = FakeDrivePdfReconnectGateway(
+        drivePdfs: const [],
+        collections: {
+          'orders': [
+            {
+              'id': 'TRUCK-REV-1',
+              'capsuleType': 'truck',
+              'state': 'reserved',
+              'date': '2026-06-01',
+              'price': '20000',
+              'objectName': '名古屋公演',
+              'relatedInvoiceIds': ['inv-from-orders-1'],
+            },
+            {
+              'id': 'TRUCK-DATE-2',
+              'capsuleType': 'truck',
+              'state': 'paid',
+              'date': '2026-06-15',
+              'price': '21000',
+              'objectName': '福岡公演',
+            },
+            {
+              'id': 'inv-from-orders-1',
+              'capsuleType': 'invoice',
+              'state': 'paid',
+              'date': '2026-06-01',
+              'price': '20000',
+              'myCompany': 'ニッポンレンタカー',
+              'objectName': '名古屋公演',
+              'url': 'https://old.example/wrong-path',
+            },
+            {
+              'id': 'inv-from-orders-2',
+              'capsuleType': 'invoice',
+              'state': 'paid',
+              'date': '2026-06-15',
+              'price': '21000',
+              'myCompany': 'ニッポンレンタカー',
+              'objectName': '福岡公演',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-date-2/view',
+            },
+          ],
+          'invoices': [],
+          'payment/matched/records': [
+            {
+              'id': 'pm-1',
+              'orderId': 'inv-from-orders-1',
+              'orderCollection': 'orders',
+              'amount': 20000,
+            },
+          ],
+          'payment/unmatched/records': [],
+        },
+      );
+
+      final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
+      final summary = await workflow.run(
+        collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
+        baseUrl: 'https://truck.example.com/',
+        verifyPdfPrices: false,
+      );
+
+      expect(summary.migratedToInvoicesCount, 2);
+      expect(summary.failedCount, 0);
+
+      final savedInv1 = gateway.savedWrites.firstWhere(
+        (w) => w['collectionId'] == 'invoices' && w['docId'] == 'inv-from-orders-1',
+      );
+      expect(savedInv1['data']['parentOrderId'], 'TRUCK-REV-1');
+      expect(savedInv1['data']['relatedOrderId'], 'TRUCK-REV-1');
+      expect(
+        savedInv1['data']['url'],
+        'https://truck.example.com/order/inv-from-orders-1',
+      );
+
+      final savedInv2 = gateway.savedWrites.firstWhere(
+        (w) => w['collectionId'] == 'invoices' && w['docId'] == 'inv-from-orders-2',
+      );
+      expect(savedInv2['data']['parentOrderId'], 'TRUCK-DATE-2');
+      expect(savedInv2['data']['relatedOrderId'], 'TRUCK-DATE-2');
+      expect(
+        savedInv2['data']['url'],
+        'https://truck.example.com/order/inv-from-orders-2',
+      );
+
+      final savedTruck2 = gateway.savedWrites.firstWhere(
+        (w) => w['collectionId'] == 'orders' && w['docId'] == 'TRUCK-DATE-2',
+      );
+      expect(savedTruck2['data']['rentacarInvoiceId'], 'inv-from-orders-2');
+      expect(
+        savedTruck2['data']['relatedInvoiceIds'],
+        contains('inv-from-orders-2'),
+      );
+
+      final savedPm = gateway.savedWrites.firstWhere(
+        (w) => w['collectionId'] == 'payment/matched/records' && w['docId'] == 'pm-1',
+      );
+      expect(savedPm['data']['orderCollection'], 'invoices');
+
+      expect(
+        gateway.deletedDocs.map((d) => '${d['collectionId']}/${d['docId']}'),
+        containsAll(['orders/inv-from-orders-1', 'orders/inv-from-orders-2']),
+      );
+    });
+
+    test('validateOrderCapsules does not emit truck embedded-receipt warning on invoice docs in orders', () {
+      final issues = DrivePdfReconnectWorkflow.validateOrderCapsules([
+        {
+          'id': 'legacy-inv',
+          'capsuleType': 'invoice',
+          'state': 'paid',
+          'date': '2026-06-01',
+          'price': '15000',
+          'objectName': '札幌公演',
+          'pdfUrl': 'https://drive.google.com/file/d/pdf-1/view',
+        },
+      ]);
+
+      expect(issues.length, 1);
+      expect(
+        issues.first.issues,
+        contains('orders に capsuleType=invoice が残っています（invoices へ移行推奨）'),
+      );
+      expect(
+        issues.first.issues,
+        isNot(contains('orders のトラック予約に領収書/PDFフィールドが埋め込まれています')),
+      );
+    });
+
+    test('extractPdfRentalMetadata and carTypesCompatible parse PR03 and SR03 formats', () {
+      const pr03Van = '''
+レンタカーご利用明細書（領収書） 発行日 / Date of issue : 2026/10/17
+R_NO / Slip No. : VBP12946
+出発日 / Pick up date 2026/10/17 07:49  ｸﾗｽ･ﾀｲﾌﾟ / Class･type
+営業所 / Office 稲毛駅前                    バン（ DB ）
+                                         車種 / Car Model DBV (DB ) ﾊｲｴ-ｽV
+帰着予定 / Plan to return 2026/10/17 19:30
+帰着日 / Return date 2026/10/17 18:55
+''';
+      final metaVan = DrivePdfReconnectWorkflow.extractPdfRentalMetadata(pr03Van);
+      expect(metaVan.slipNo, 'VBP12946');
+      expect(metaVan.departureDate, '2026-10-17');
+      expect(metaVan.departureTime, '07:49');
+      expect(metaVan.returnDate, '2026-10-17');
+      expect(metaVan.classCode, 'DB');
+      expect(
+        DrivePdfReconnectWorkflow.carTypesCompatible('バン', metaVan),
+        isTrue,
+      );
+      expect(
+        DrivePdfReconnectWorkflow.carTypesCompatible('平トラック（1t）', metaVan),
+        isFalse,
+      );
+      expect(
+        DrivePdfReconnectWorkflow.carTypesCompatible('コンパクトミニバン(禁煙車)', metaVan),
+        isFalse,
+      );
+
+      const sr03Truck = '''
+R_NO / Slip No. : VAS80942
+出発日 / Pick up date 2025/12/06 08:13  クラス･車種 / Car class model REV (RE ) ｴﾙﾌ
+帰着日 / Return date 2025/12/06 16:42
+''';
+      final metaRe = DrivePdfReconnectWorkflow.extractPdfRentalMetadata(sr03Truck);
+      expect(metaRe.slipNo, 'VAS80942');
+      expect(metaRe.classCode, 'RE');
+      expect(
+        DrivePdfReconnectWorkflow.carTypesCompatible('RE', metaRe),
+        isTrue,
+      );
+      expect(
+        DrivePdfReconnectWorkflow.carTypesCompatible('アルミトラック（2t）', metaRe),
+        isTrue,
+      );
+      expect(
+        DrivePdfReconnectWorkflow.carTypesCompatible('アルミトラック（2tロング）', metaRe),
+        isFalse,
+      );
+    });
+
+    test('skips non-invoice Drive PDFs (blueprints/manuals) without creating bogus invoices', () async {
+      final gateway = FakeDrivePdfReconnectGateway(
+        drivePdfs: [
+          DrivePdfFile(
+            id: 'cad-1',
+            name: 'ライト小組み立て図.pdf',
+            webViewLink: 'https://drive.google.com/file/d/cad-1/view',
+          ),
+        ],
+        collections: {
+          'orders': [],
+          'invoices': [],
+          'payment/matched/records': [],
+          'payment/unmatched/records': [],
+        },
+        mechanicalOcrByFileId: {
+          'cad-1': MechanicalOcrResult(
+            invoice: InvoiceCapsule(),
+            method: 'pdftotext',
+            rawText: '部品組み立て図面 寸法 120mm',
+          ),
+        },
+      );
+
+      final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
+      final summary = await workflow.run(
+        collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
+        verifyPdfPrices: false,
+      );
+
+      expect(summary.reconnectedCount, 0);
+      expect(summary.failedCount, 0);
+      expect(summary.results.single.action, ReconnectAction.skippedNonInvoice);
+      expect(gateway.savedWrites, isEmpty);
+      expect(gateway.ensuredPublicIds, isEmpty);
+    });
+
+    test('relinks rentacar invoices by carType, rental departure/return date, and Slip No across multi-truck dates', () async {
+      const pdfFlat1 = '''
+R_NO / Slip No. : VBP14151
+出発日 / Pick up date 2026/10/17 08:47  ｸﾗｽ･ﾀｲﾌﾟ / Class･type
+営業所 / Office 稲毛駅前                   平トラック（ 1t ）（ TB ）
+                                        車種 / Car Model TBV (TB ) ﾎﾞﾝｺﾞT
+帰着日 / Return date 2026/10/17 18:34
+お支払い総合計 / Total amount 10,970 円
+''';
+      const pdfFlat2 = '''
+R_NO / Slip No. : VBP14173
+出発日 / Pick up date 2026/10/17 08:49  ｸﾗｽ･ﾀｲﾌﾟ / Class･type
+営業所 / Office 稲毛駅前                   平トラック（ 1t ）（ TB ）
+帰着日 / Return date 2026/10/17 18:40
+お支払い総合計 / Total amount 10,920 円
+''';
+      const pdfVan = '''
+R_NO / Slip No. : VBP12946
+出発日 / Pick up date 2026/10/17 07:49  ｸﾗｽ･ﾀｲﾌﾟ / Class･type
+営業所 / Office 稲毛駅前                   バン（ DB ）
+                                        車種 / Car Model DBV (DB ) ﾊｲｴ-ｽV
+帰着日 / Return date 2026/10/17 18:55
+お支払い総合計 / Total amount 16,342 円
+''';
+      const pdfMultiday2tLong = '''
+R_NO / Slip No. : VBS00744
+出発日 / Pick up date 2026/12/01 10:21  ｸﾗｽ･ﾀｲﾌﾟ / Class･type
+営業所 / Office 千葉西口                   アルミトラック（ 2t ロング）（ RB ）
+帰着日 / Return date 2026/12/04 09:52
+お支払い総合計 / Total amount 60,500 円
+''';
+      const pdfAug17Dup1 = '''
+R_NO / Slip No. : VBK04233
+出発日 / Pick up date 2026/08/17 08:20  ｸﾗｽ･ﾀｲﾌﾟ / Class･type
+営業所 / Office 稲毛駅前                   アルミトラック（ 2t ロング）（ RB ）
+帰着日 / Return date 2026/08/20 17:00
+お支払い総合計 / Total amount 79,931 円
+''';
+      const pdfAug17Dup2 = '''
+R_NO / Slip No. : VBK04233
+出発日 / Pick up date 2026/08/17 08:20  ｸﾗｽ･ﾀｲﾌﾟ / Class･type
+営業所 / Office 稲毛駅前                   アルミトラック（ 2t ロング）（ RB ）
+帰着日 / Return date 2026/08/20 16:46
+お支払い総合計 / Total amount 79,931 円
+''';
+      const pdfAug17Other = '''
+R_NO / Slip No. : VBK04185
+出発日 / Pick up date 2026/08/17 08:18  ｸﾗｽ･ﾀｲﾌﾟ / Class･type
+営業所 / Office 稲毛駅前                   アルミトラック（ 2t ロング）（ RB ）
+帰着日 / Return date 2026/08/20 18:41
+お支払い総合計 / Total amount 76,120 円
+''';
+
+      final gateway = FakeDrivePdfReconnectGateway(
+        drivePdfs: const [],
+        collections: {
+          'orders': [
+            {
+              'id': 'Z23732',
+              'capsuleType': 'truck',
+              'state': 'reserved',
+              'date': '2026-10-17',
+              'departureDate': '2026/10/17 7:30',
+              'returnDate': '2026/10/17 19:30',
+              'carType': 'バン',
+              'objectName': '定演',
+            },
+            {
+              'id': 'Z23669',
+              'capsuleType': 'truck',
+              'state': 'reserved',
+              'date': '2026-10-17',
+              'departureDate': '2026/10/17 8:00',
+              'returnDate': '2026/10/17 20:00',
+              'carType': '平トラック（1t）',
+              'objectName': '定演',
+            },
+            {
+              'id': 'Z23682',
+              'capsuleType': 'truck',
+              'state': 'reserved',
+              'date': '2026-10-17',
+              'departureDate': '2026/10/17 8:00',
+              'returnDate': '2026/10/17 20:00',
+              'carType': '平トラック（1t）',
+              'objectName': '定演',
+            },
+            {
+              'id': 'H11849',
+              'capsuleType': 'truck',
+              'state': 'reserved',
+              'date': '2026-12-01',
+              'departureDate': '2026/12/01 10:00',
+              'returnDate': '2026/12/04 10:00',
+              'carType': 'アルミトラック（2tロング）(指定なし)',
+              'objectName': '定期公演',
+            },
+            {
+              'id': 'H53531',
+              'capsuleType': 'truck',
+              'state': 'paid',
+              'date': '2026-12-04',
+              'departureDate': '2026/12/04 12:00',
+              'returnDate': '2026/12/04 20:00',
+              'carType': 'アルミトラック（2tロング）',
+              'objectName': '別案件',
+            },
+            {
+              'id': 'W14297',
+              'capsuleType': 'truck',
+              'state': 'reserved',
+              'date': '2026-08-17',
+              'departureDate': '2026/08/17 8:00',
+              'returnDate': '2026/08/20 20:00',
+              'carType': 'アルミトラック（2tロング）(指定なし)',
+              'objectName': 'サマコン',
+            },
+            {
+              'id': 'Y76200',
+              'capsuleType': 'truck',
+              'state': 'reserved',
+              'date': '2026-08-17',
+              'departureDate': '2026/08/17 8:00',
+              'returnDate': '2026/08/20 20:00',
+              'carType': 'アルミトラック（2tロング）(指定なし)',
+              'objectName': 'サマコン',
+            },
+            {
+              'id': 'inv-van',
+              'capsuleType': 'invoice',
+              'state': 'paid',
+              'date': '2026-10-17',
+              'price': '16342',
+              'myCompany': 'ニッポンレンタカー',
+              'objectName': '定演',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-van/view',
+            },
+            {
+              'id': 'inv-flat-1',
+              'capsuleType': 'invoice',
+              'state': 'paid',
+              'date': '2026-10-17',
+              'price': '10970',
+              'myCompany': 'ニッポンレンタカー',
+              'objectName': '定演',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-flat-1/view',
+            },
+            {
+              'id': 'inv-flat-2',
+              'capsuleType': 'invoice',
+              'state': 'paid',
+              'date': '2026-10-17',
+              'price': '10920',
+              'myCompany': 'ニッポンレンタカー',
+              'objectName': '定演',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-flat-2/view',
+            },
+            {
+              'id': 'inv-multiday-wrong',
+              'capsuleType': 'invoice',
+              'invoiceCategory': 'rentacar',
+              'state': 'paid',
+              'date': '2026-12-04',
+              'parentOrderId': 'H53531',
+              'price': '60500',
+              'myCompany': 'ニッポンレンタカー',
+              'objectName': 'Invoice_2026/12/4.pdf',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-multiday/view',
+            },
+            {
+              'id': 'inv-aug-dup1',
+              'capsuleType': 'invoice',
+              'state': 'paid',
+              'date': '2026-08-20',
+              'price': '79931',
+              'myCompany': 'ニッポンレンタカー',
+              'objectName': 'サマコン',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-aug-dup1/view',
+            },
+            {
+              'id': 'inv-aug-dup2',
+              'capsuleType': 'invoice',
+              'state': 'paid',
+              'date': '2026-08-20',
+              'price': '79931',
+              'myCompany': 'ニッポンレンタカー',
+              'objectName': 'サマコン',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-aug-dup2/view',
+            },
+            {
+              'id': 'inv-aug-other',
+              'capsuleType': 'invoice',
+              'state': 'paid',
+              'date': '2026-08-20',
+              'price': '76120',
+              'myCompany': 'ニッポンレンタカー',
+              'objectName': 'サマコン',
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-aug-other/view',
+            },
+          ],
+          'invoices': [],
+          'payment/matched/records': [],
+          'payment/unmatched/records': [],
+        },
+        mechanicalOcrByFileId: {
+          'pdf-van': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 16342),
+            method: 'pdftotext',
+            rawText: pdfVan,
+          ),
+          'pdf-flat-1': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 10970),
+            method: 'pdftotext',
+            rawText: pdfFlat1,
+          ),
+          'pdf-flat-2': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 10920),
+            method: 'pdftotext',
+            rawText: pdfFlat2,
+          ),
+          'pdf-multiday': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 60500),
+            method: 'pdftotext',
+            rawText: pdfMultiday2tLong,
+          ),
+          'pdf-aug-dup1': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 79931),
+            method: 'pdftotext',
+            rawText: pdfAug17Dup1,
+          ),
+          'pdf-aug-dup2': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 79931),
+            method: 'pdftotext',
+            rawText: pdfAug17Dup2,
+          ),
+          'pdf-aug-other': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 76120),
+            method: 'pdftotext',
+            rawText: pdfAug17Other,
+          ),
+        },
+      );
+
+      final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
+      final summary = await workflow.run(
+        collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
+        verifyPdfPrices: false,
+      );
+
+      expect(summary.failedCount, 0);
+      expect(summary.migratedToInvoicesCount, 7);
+
+      String latestParentFor(String invId) {
+        final writes = gateway.savedWrites
+            .where((w) => w['collectionId'] == 'invoices' && w['docId'] == invId)
+            .toList();
+        for (var i = writes.length - 1; i >= 0; i--) {
+          final p = writes[i]['data']['parentOrderId']?.toString() ?? '';
+          if (p.isNotEmpty) return p;
+        }
+        return '';
+      }
+
+      // バン領収書 -> Z23732（バン）、平トラック2枚 -> Z23669 / Z23682 に1対1分配
+      expect(latestParentFor('inv-van'), 'Z23732');
+      expect(
+        {latestParentFor('inv-flat-1'), latestParentFor('inv-flat-2')},
+        {'Z23669', 'Z23682'},
+      );
+
+      // 12/01〜12/04 は誤リンク先 H53531 から外れて H11849 に再紐付け
+      expect(latestParentFor('inv-multiday-wrong'), 'H11849');
+
+      // 8/17 は同一 Slip No (VBK04233) の2枚が同じ1台へ、もう1台へ VBK04185 が割り当て
+      final augDupParent1 = latestParentFor('inv-aug-dup1');
+      final augDupParent2 = latestParentFor('inv-aug-dup2');
+      final augOtherParent = latestParentFor('inv-aug-other');
+      expect(augDupParent1, augDupParent2);
+      expect({augDupParent1, augOtherParent}, {'W14297', 'Y76200'});
+    });
+
+    test(
+        'reconciles stale cross-truck references and pairs orphaned Drive PDF by carType in dryRun and live',
+        () async {
+      const pdfVanSlip = '''
+R_NO / Slip No. : H54001
+出発日 / Pick up date 2026/12/06 09:00  ｸﾗｽ･ﾀｲﾌﾟ / Class･type
+営業所 / Office 稲毛駅前                   バン（ DB ）
+                                        車種 / Car Model DBV (DB ) ﾊｲｴ-ｽV
+帰着日 / Return date 2026/12/06 18:00
+お支払い総合計 / Total amount 14,410 円
+''';
+      const pdf2tOrphan = '''
+R_NO / Slip No. : H54002
+出発日 / Pick up date 2026/12/06 09:00  ｸﾗｽ･ﾀｲﾌﾟ / Class･type
+営業所 / Office 稲毛駅前                   アルミトラック（ 2t ）（ RE ）
+                                        車種 / Car Model REV (RE ) ｴﾙﾌ2T
+帰着日 / Return date 2026/12/06 18:00
+お支払い総合計 / Total amount 15,639 円
+''';
+      const pdf2tLong = '''
+R_NO / Slip No. : C32001
+出発日 / Pick up date 2026/12/07 08:00  ｸﾗｽ･ﾀｲﾌﾟ / Class･type
+営業所 / Office 稲毛駅前                   アルミトラック（ 2t ロング）（ RB ）
+                                        車種 / Car Model RBV (RB ) ｴﾙﾌ2Tﾛﾝｸﾞ
+帰着日 / Return date 2026/12/07 19:00
+お支払い総合計 / Total amount 24,592 円
+''';
+
+      FakeDrivePdfReconnectGateway createGateway() =>
+          FakeDrivePdfReconnectGateway(
+            drivePdfs: [
+              DrivePdfFile(
+                id: 'pdf-existing-van',
+                name: 'Invoice_20261206_van.pdf',
+                webViewLink:
+                    'https://drive.google.com/file/d/pdf-existing-van/view',
+              ),
+              DrivePdfFile(
+                id: 'pdf-orphan-2t',
+                name: 'Invoice_2026_12_6_2t.pdf',
+                webViewLink:
+                    'https://drive.google.com/file/d/pdf-orphan-2t/view',
+              ),
+              DrivePdfFile(
+                id: 'pdf-shared-long',
+                name: 'Invoice_20261207_long.pdf',
+                webViewLink:
+                    'https://drive.google.com/file/d/pdf-shared-long/view',
+              ),
+            ],
+            collections: {
+              'orders': [
+                {
+                  'id': 'H54220',
+                  'capsuleType': 'order',
+                  'carType': 'バン',
+                  'date': '2026-12-06',
+                  'departureDate': '2026-12-06 09:00',
+                  'returnDate': '2026-12-06 18:00',
+                  'objectName': '12月行事A',
+                  'price': '0',
+                  'relatedInvoiceIds': ['inv-van'],
+                  'rentacarInvoiceId': 'inv-van',
+                },
+                {
+                  'id': 'H54221',
+                  'capsuleType': 'order',
+                  'carType': '2t',
+                  'date': '2026-12-06',
+                  'departureDate': '2026-12-06 09:00',
+                  'returnDate': '2026-12-06 18:00',
+                  'objectName': '12月行事B',
+                  'price': '0',
+                  // 古い重複参照
+                  'relatedInvoiceIds': ['inv-van'],
+                  'rentacarInvoiceId': 'inv-van',
+                },
+                {
+                  'id': 'C31997',
+                  'capsuleType': 'order',
+                  'carType': '2t',
+                  'date': '2026-12-07',
+                  'departureDate': '2026-12-07 08:00',
+                  'returnDate': '2026-12-07 19:00',
+                  'objectName': '12月行事C1',
+                  'price': '0',
+                  // C32007 側の 2tロング請求書を誤って重複参照
+                  'relatedInvoiceIds': ['inv-c32-long'],
+                  'rentacarInvoiceId': 'inv-c32-long',
+                },
+                {
+                  'id': 'C32007',
+                  'capsuleType': 'order',
+                  'carType': '2tロング',
+                  'date': '2026-12-07',
+                  'departureDate': '2026-12-07 08:00',
+                  'returnDate': '2026-12-07 19:00',
+                  'objectName': '12月行事C2',
+                  'price': '0',
+                  'relatedInvoiceIds': ['inv-c32-long'],
+                  'rentacarInvoiceId': 'inv-c32-long',
+                },
+              ],
+              'invoices': [
+                {
+                  'id': 'inv-van',
+                  'capsuleType': 'invoice',
+                  'invoiceCategory': 'rentacar',
+                  'parentOrderId': 'H54220',
+                  'relatedOrderId': 'H54220',
+                  'date': '2026-12-06',
+                  'invoiceDate': '2026-12-06',
+                  'price': '14410',
+                  'totalAmount': 14410,
+                  'pdfUrl':
+                      'https://drive.google.com/file/d/pdf-existing-van/view',
+                },
+                {
+                  'id': 'inv-c32-long',
+                  'capsuleType': 'invoice',
+                  'invoiceCategory': 'rentacar',
+                  'parentOrderId': 'C32007',
+                  'relatedOrderId': 'C32007',
+                  'date': '2026-12-07',
+                  'invoiceDate': '2026-12-07',
+                  'price': '24592',
+                  'totalAmount': 24592,
+                  'pdfUrl':
+                      'https://drive.google.com/file/d/pdf-shared-long/view',
+                },
+              ],
+              'payment/matched/records': [],
+              'payment/unmatched/records': [],
+            },
+            extractedInvoicesByFileId: {
+              'pdf-orphan-2t': InvoiceCapsule(
+                invoiceDate: '2026-12-06',
+                totalAmount: 15639,
+                myCompany: 'ニッポンレンタカー',
+                clientName: 'テスト株式会社',
+              ),
+            },
+            mechanicalOcrByFileId: {
+              'pdf-existing-van': MechanicalOcrResult(
+                invoice: InvoiceCapsule(totalAmount: 14410),
+                method: 'pdftotext',
+                rawText: pdfVanSlip,
+              ),
+              'pdf-orphan-2t': MechanicalOcrResult(
+                invoice: InvoiceCapsule(
+                  invoiceDate: '2026-12-06',
+                  totalAmount: 15639,
+                ),
+                method: 'pdftotext',
+                rawText: pdf2tOrphan,
+              ),
+              'pdf-shared-long': MechanicalOcrResult(
+                invoice: InvoiceCapsule(totalAmount: 24592),
+                method: 'pdftotext',
+                rawText: pdf2tLong,
+              ),
+            },
+          );
+
+      // 1. dryRun でも孤立 PDF が正しい車型トラック (H54221) にシミュレート割り当てされること
+      final dryGateway = createGateway();
+      final dryWorkflow = DrivePdfReconnectWorkflow.withGateway(dryGateway);
+      final drySummary = await dryWorkflow.run(
+        collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
+        dryRun: true,
+        verifyPdfPrices: false,
+      );
+      expect(drySummary.failedCount, 0);
+      expect(dryGateway.savedWrites, isEmpty);
+      expect(
+        drySummary.vehicleRelinkResults
+            .any((r) => r.newParentOrderId == 'H54221' && r.dryRun),
+        isTrue,
+      );
+
+      // 2. live 実行で新規 invoice 作成 + 重複参照 (C31997 / H54221) 掃除が完了すること
+      final liveGateway = createGateway();
+      final liveWorkflow = DrivePdfReconnectWorkflow.withGateway(liveGateway);
+      final liveSummary = await liveWorkflow.run(
+        collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
+        dryRun: false,
+        verifyPdfPrices: false,
+      );
+      expect(liveSummary.failedCount, 0);
+
+      final createdWrites = liveGateway.savedWrites
+          .where((w) =>
+              w['collectionId'] == 'invoices' &&
+              (w['data']['pdfUrl']?.toString().contains('pdf-orphan-2t') ??
+                  false))
+          .toList();
+      expect(createdWrites, isNotEmpty);
+      final createdInvId = createdWrites.last['docId'] as String;
+      final invState = <String, dynamic>{};
+      for (final w in liveGateway.savedWrites.where((w) =>
+          w['collectionId'] == 'invoices' && w['docId'] == createdInvId)) {
+        invState.addAll(w['data'] as Map<String, dynamic>);
+      }
+      expect(invState['parentOrderId'], 'H54221');
+      expect(invState['carType'], contains('アルミトラック'));
+
+      final c31997Writes = liveGateway.savedWrites
+          .where(
+              (w) => w['collectionId'] == 'orders' && w['docId'] == 'C31997')
+          .toList();
+      expect(c31997Writes, isNotEmpty);
+      expect(c31997Writes.last['data']['relatedInvoiceIds'], isEmpty);
+      expect(c31997Writes.last['fieldsToDelete'], contains('rentacarInvoiceId'));
+
+      final h54221Writes = liveGateway.savedWrites
+          .where(
+              (w) => w['collectionId'] == 'orders' && w['docId'] == 'H54221')
+          .toList();
+      expect(h54221Writes, isNotEmpty);
+      expect(
+        h54221Writes.last['data']['relatedInvoiceIds'],
+        [createdInvId],
+      );
+      expect(h54221Writes.last['data']['rentacarInvoiceId'], createdInvId);
+    });
+
+    test(
+        'skips orphaned Drive PDF whose Slip No matches an existing invoice without trashing Drive or creating duplicate',
+        () async {
+      const pdfSlipVas = '''
+R_NO / Slip No. : VAS80942
+出発日 / Pick up date 2025/12/06 08:00  ｸﾗｽ･ﾀｲﾌﾟ / Class･type
+営業所 / Office 稲毛駅前                   アルミトラック（ 2t ）（ RE ）
+帰着日 / Return date 2025/12/06 20:00
+お支払い総合計 / Total amount 22,891 円
+''';
+
+      final gateway = FakeDrivePdfReconnectGateway(
+        drivePdfs: [
+          DrivePdfFile(
+            id: 'linked-vas-pdf',
+            name: 'ご利用明細書（領収書）.pdf',
+            webViewLink: 'https://drive.google.com/file/d/linked-vas-pdf/view',
+          ),
+          DrivePdfFile(
+            id: 'orphan-vas-pdf',
+            name: 'Invoice_2025_12_6.pdf',
+            webViewLink: 'https://drive.google.com/file/d/orphan-vas-pdf/view',
+          ),
+        ],
+        driveImages: [
+          DrivePdfFile(
+            id: 'matching-vas-jpg',
+            name: 'Invoice_2025_12_6.jpg',
+            webViewLink:
+                'https://drive.google.com/file/d/matching-vas-jpg/view',
+          ),
+        ],
+        collections: {
+          'orders': [
+            {
+              'id': 'F22043',
+              'capsuleType': 'truck',
+              'carType': 'アルミトラック（2t）',
+              'date': '2025-12-06',
+              'departureDate': '2025-12-06 08:00',
+              'returnDate': '2025-12-06 20:00',
+              'objectName': '冬行事',
+              'relatedInvoiceIds': ['existing-vas-inv'],
+              'rentacarInvoiceId': 'existing-vas-inv',
+            },
+          ],
+          'invoices': [
+            {
+              'id': 'existing-vas-inv',
+              'capsuleType': 'invoice',
+              'invoiceCategory': 'rentacar',
+              'parentOrderId': 'F22043',
+              'relatedOrderId': 'F22043',
+              'date': '2025-12-06',
+              'price': '22891',
+              'totalAmount': 22891,
+              'pdfUrl':
+                  'https://drive.google.com/file/d/linked-vas-pdf/view',
+            },
+          ],
+          'payment/matched/records': [],
+          'payment/unmatched/records': [],
+        },
+        extractedInvoicesByFileId: {
+          'orphan-vas-pdf': InvoiceCapsule(
+            invoiceDate: '2025-12-06',
+            totalAmount: 22891,
+            myCompany: 'ニッポンレンタカー',
+          ),
+        },
+        mechanicalOcrByFileId: {
+          'linked-vas-pdf': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 22891),
+            method: 'pdftotext',
+            rawText: pdfSlipVas,
+          ),
+          'orphan-vas-pdf': MechanicalOcrResult(
+            invoice: InvoiceCapsule(
+              invoiceDate: '2025-12-06',
+              totalAmount: 22891,
+            ),
+            method: 'pdftotext',
+            rawText: pdfSlipVas,
+          ),
+        },
+      );
+
+      final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
+      final summary = await workflow.run(
+        collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
+        dryRun: false,
+        verifyPdfPrices: false,
+      );
+
+      expect(summary.failedCount, 0);
+      expect(summary.reconnectedCount, 0);
+      expect(summary.results.single.action, ReconnectAction.skippedDuplicateSlip);
+      expect(summary.results.single.orderId, 'existing-vas-inv');
+      expect(gateway.trashedDriveIds, isEmpty);
+      expect(gateway.ensuredPublicIds, isNot(contains('orphan-vas-pdf')));
+      // 重複 invoice は新規作成されず、既存 invoice に不足していた imageUrl だけ補完されること
+      final invoiceWrites = gateway.savedWrites
+          .where((w) => w['collectionId'] == 'invoices')
+          .toList();
+      expect(invoiceWrites.length, 1);
+      expect(invoiceWrites.single['docId'], 'existing-vas-inv');
+      expect(
+        invoiceWrites.single['data']['imageUrl'],
+        'https://drive.google.com/file/d/matching-vas-jpg/view?usp=drivesdk',
+      );
+    });
+
+    test(
+        'assigns Pass-2 2t-class fallback 1-to-1 when a 2t reservation was upgraded to 2t-long at pickup',
+        () async {
+      const pdfSlip91991 = '''
+R_NO / Slip No. : VBQ91991
+出発日 / Pick up date 2026/11/14 09:30  ｸﾗｽ･ﾀｲﾌﾟ / Class･type
+営業所 / Office 稲毛駅前                   アルミトラック( 2t ロング)( RB )
+帰着日 / Return date 2026/11/14 20:00
+お支払い総合計 / Total amount 21,072 円
+''';
+      const pdfSlip91976 = '''
+R_NO / Slip No. : VBQ91976
+出発日 / Pick up date 2026/11/14 12:00  ｸﾗｽ･ﾀｲﾌﾟ / Class･type
+営業所 / Office 稲毛駅前                   アルミトラック( 2t ロング)( RB )
+帰着日 / Return date 2026/11/14 20:00
+お支払い総合計 / Total amount 20,963 円
+''';
+
+      final gateway = FakeDrivePdfReconnectGateway(
+        drivePdfs: [
+          DrivePdfFile(
+            id: 'pdf-vbq91991',
+            name: 'vbq91991.pdf',
+            webViewLink: 'https://drive.google.com/file/d/pdf-vbq91991/view',
+          ),
+          DrivePdfFile(
+            id: 'pdf-vbq91976',
+            name: 'Invoice_2026_11_14.pdf',
+            webViewLink: 'https://drive.google.com/file/d/pdf-vbq91976/view',
+          ),
+        ],
+        collections: {
+          'orders': [
+            {
+              'id': 'C31997',
+              'capsuleType': 'truck',
+              'carType': 'アルミトラック（2t）',
+              'date': '2026-11-14',
+              'departureDate': '2026/11/14 9:30',
+              'returnDate': '2026/11/14 20:00',
+              'price': '21072',
+              'objectName': '外部施設',
+              'relatedInvoiceIds': ['3b15f960-inv'],
+              'rentacarInvoiceId': '3b15f960-inv',
+            },
+            {
+              'id': 'C32007',
+              'capsuleType': 'truck',
+              'carType': 'アルミトラック（2tロング）',
+              'date': '2026-11-14',
+              'departureDate': '2026/11/14 12:00',
+              'returnDate': '2026/11/15 12:00',
+              'price': '0',
+              'objectName': '外部施設',
+              'relatedInvoiceIds': ['3b15f960-inv'],
+              'rentacarInvoiceId': '3b15f960-inv',
+            },
+          ],
+          'invoices': [
+            {
+              'id': '3b15f960-inv',
+              'capsuleType': 'invoice',
+              'invoiceCategory': 'rentacar',
+              'migratedFromOrderId': 'C31997',
+              'parentOrderId': 'C32007',
+              'relatedOrderId': 'C32007',
+              'date': '2026-11-14',
+              'invoiceDate': '2026-11-14',
+              'price': '21072',
+              'totalAmount': 21072,
+              'pdfUrl': 'https://drive.google.com/file/d/pdf-vbq91991/view',
+            },
+          ],
+          'payment/matched/records': [],
+          'payment/unmatched/records': [],
+        },
+        extractedInvoicesByFileId: {
+          'pdf-vbq91976': InvoiceCapsule(
+            invoiceDate: '2026-11-14',
+            totalAmount: 20963,
+            myCompany: 'ニッポンレンタカー',
+          ),
+        },
+        mechanicalOcrByFileId: {
+          'pdf-vbq91991': MechanicalOcrResult(
+            invoice: InvoiceCapsule(totalAmount: 21072),
+            method: 'pdftotext',
+            rawText: pdfSlip91991,
+          ),
+          'pdf-vbq91976': MechanicalOcrResult(
+            invoice: InvoiceCapsule(
+              invoiceDate: '2026-11-14',
+              totalAmount: 20963,
+            ),
+            method: 'pdftotext',
+            rawText: pdfSlip91976,
+          ),
+        },
+      );
+
+      final workflow = DrivePdfReconnectWorkflow.withGateway(gateway);
+      final summary = await workflow.run(
+        collectionId: 'orders',
+        invoicesCollectionId: 'invoices',
+        dryRun: false,
+        verifyPdfPrices: false,
+      );
+
+      expect(summary.failedCount, 0);
+
+      final newInvWrite = gateway.savedWrites.firstWhere(
+        (w) =>
+            w['collectionId'] == 'invoices' &&
+            (w['data']['pdfUrl']?.toString().contains('pdf-vbq91976') ?? false),
+      );
+      final newInvId = newInvWrite['docId'] as String;
+
+      final oldInvWrite = gateway.savedWrites
+          .where((w) =>
+              w['collectionId'] == 'invoices' && w['docId'] == '3b15f960-inv')
+          .toList();
+      expect(oldInvWrite, isNotEmpty);
+      expect(oldInvWrite.last['data']['parentOrderId'], 'C31997');
+
+      final newInvRelink = summary.vehicleRelinkResults
+          .where((r) => r.invoiceId == newInvId)
+          .single;
+      expect(newInvRelink.newParentOrderId, 'C32007');
+
+      final c31997Writes = gateway.savedWrites
+          .where((w) => w['collectionId'] == 'orders' && w['docId'] == 'C31997')
+          .toList();
+      expect(c31997Writes, isEmpty); // 既存の ['3b15f960-inv'] 参照がそのまま維持される
+
+      final c32007Writes = gateway.savedWrites
+          .where((w) => w['collectionId'] == 'orders' && w['docId'] == 'C32007')
+          .toList();
+      expect(c32007Writes, isNotEmpty);
+      final c32007State = <String, dynamic>{};
+      for (final w in c32007Writes) {
+        c32007State.addAll(w['data'] as Map<String, dynamic>);
+        for (final del in (w['fieldsToDelete'] as List<dynamic>)) {
+          c32007State.remove(del.toString());
+        }
+      }
+      expect(c32007State['relatedInvoiceIds'], [newInvId]);
+      expect(c32007State['rentacarInvoiceId'], newInvId);
     });
   });
 }
