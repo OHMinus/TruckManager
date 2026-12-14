@@ -208,3 +208,6 @@ vite.config.ts.timestamp-*
 
 g_cred.json
 server/test/test_env/cnfg/g_cred.json
+server/test/test_env/cnfg/client_seacret.json
+
+log

@@ -62,8 +62,21 @@ class GmailServiceImpl implements GmailService {
   @override
   Future<List<gmail.Message>> fetchMessageList(String query) async {
     if (_api == null) throw StateError("GmailApi is not initialized");
-    final response = await _api!.users.messages.list('me', q: query);
-    return response.messages ?? [];
+    final messages = <gmail.Message>[];
+    String? pageToken;
+    do {
+      final response = await _api!.users.messages.list(
+        'me',
+        q: query,
+        maxResults: 100,
+        pageToken: pageToken,
+      );
+      if (response.messages != null) {
+        messages.addAll(response.messages!);
+      }
+      pageToken = response.nextPageToken;
+    } while (pageToken != null && pageToken.isNotEmpty);
+    return messages;
   }
 
   @override
@@ -134,24 +147,49 @@ class GmailServiceImpl implements GmailService {
 
   @override
   String? getPlainTextBody(gmail.Message message) {
-    String text = '';
-    if (message.payload?.parts != null) {
-      for (var part in message.payload!.parts!) {
-        if (part.mimeType == 'text/plain' && part.body?.data != null) {
-          try {
-            text += utf8.decode(base64Url.decode(base64Url.normalize(part.body!.data!)));
-          } catch (e) {
-            print('Error decoding body: $e');
-          }
-        }
-      }
-    } else if (message.payload?.body?.data != null) {
+    final payload = message.payload;
+    if (payload == null) return null;
+
+    final plainBuffer = StringBuffer();
+    final htmlBuffer = StringBuffer();
+    _collectBodyParts(payload, plainBuffer, htmlBuffer);
+
+    final plain = plainBuffer.toString();
+    if (plain.isNotEmpty) return plain;
+
+    final html = htmlBuffer.toString();
+    if (html.isNotEmpty) {
+      return html
+          .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+          .replaceAll(RegExp(r'</p>|</div>|</tr>|</li>', caseSensitive: false), '\n')
+          .replaceAll(RegExp(r'<[^>]+>'), '');
+    }
+    return null;
+  }
+
+  void _collectBodyParts(
+    gmail.MessagePart part,
+    StringBuffer plainBuffer,
+    StringBuffer htmlBuffer,
+  ) {
+    final mime = part.mimeType?.toLowerCase() ?? '';
+    final data = part.body?.data;
+    if (data != null && (mime == 'text/plain' || mime == 'text/html' || part.parts == null)) {
       try {
-        text = utf8.decode(base64Url.decode(base64Url.normalize(message.payload!.body!.data!)));
+        final decoded = utf8.decode(base64Url.decode(base64Url.normalize(data)));
+        if (mime == 'text/html') {
+          htmlBuffer.write(decoded);
+        } else {
+          plainBuffer.write(decoded);
+        }
       } catch (e) {
         print('Error decoding body: $e');
       }
     }
-    return text.isEmpty ? null : text;
+    if (part.parts != null) {
+      for (final child in part.parts!) {
+        _collectBodyParts(child, plainBuffer, htmlBuffer);
+      }
+    }
   }
 }

@@ -1,4 +1,3 @@
-import 'package:truck_manager/services/line.dart';
 import 'package:truck_manager/services/mail.dart';
 import 'package:truck_manager/services/asset_loader.dart';
 import 'package:truck_manager/services/notify.dart';
@@ -13,11 +12,10 @@ import 'package:truck_manager/services/user.dart';
 
 class RentACarWorkflow {
   final GmailService _gmail;
-  final LineNotifyService _line;
   final FirestoreService _firestore;
   final SpreadSheetService _spreadsheet;
 
-  RentACarWorkflow(this._gmail, this._line, this._firestore, this._spreadsheet);
+  RentACarWorkflow(this._gmail, this._firestore, this._spreadsheet);
 
   Future<void> run() async {
     print('Rent-a-car workflow started.');
@@ -32,7 +30,6 @@ class RentACarWorkflow {
       }
 
       print('Found ${messages.length} rent-a-car emails.');
-      var orders = <OrderCapsule>[];
       for (final messageMeta in messages) {
         final message = await _gmail.getMessageDetails(messageMeta.id!);
         final body = _gmail.getPlainTextBody(message);
@@ -46,6 +43,7 @@ class RentACarWorkflow {
         final parsedData = await _parseEmailBody(body);
         DateTime date = DateTime.now();
         OrderCapsule order = OrderCapsule();
+        Map<String, dynamic>? existingRaw;
         // 予約番号が不明の場合はUUIDを生成して設定
         if (parsedData['予約番号'] == '不明') {
           var uuid = Uuid();
@@ -115,7 +113,8 @@ class RentACarWorkflow {
 
             if (existingDocs.isNotEmpty) {
               print("既存のOrderCapsuleが見つかりました。復元します。");
-              order = OrderCapsule.fromJson(existingDocs.first);
+              existingRaw = existingDocs.first;
+              order = OrderCapsule.fromJson(existingRaw);
             } else {
               print("該当するOrderCapsuleは見つかりませんでした。");
             }
@@ -124,14 +123,28 @@ class RentACarWorkflow {
                 "faital error in retriving order: $e \n $stackTrace");
           }
 
-         order = OrderCapsule(
-          state : State.reserved,
-          date :   DateFormat('yyyy-MM-dd').format(date),
+        final resolvedId = (parsedData['予約番号'] != null &&
+                parsedData['予約番号']!.isNotEmpty &&
+                parsedData['予約番号'] != '不明')
+            ? parsedData['予約番号']!
+            : (order.id.isNotEmpty
+                ? order.id
+                : DateTime.now().millisecondsSinceEpoch.toString());
+        final preservedRelatedInvoiceIds =
+            List<String>.from(order.relatedInvoiceIds);
+        final preservedRentacarInvoiceId =
+            existingRaw?['rentacarInvoiceId']?.toString().trim() ?? '';
+
+        order = OrderCapsule(
+          state: State.reserved,
+          date: DateFormat('yyyy-MM-dd').format(date),
           reserver: parsedData['お名前'] ?? '',
-          lastUpdated : DateTime.now(),
-          price : '不明',
-          url : "$baseUrl/order/${parsedData['予約番号'] }",
-          id : parsedData['予約番号'] ?? '',
+          lastUpdated: DateTime.now(),
+          price: '不明',
+          url: "$baseUrl/order/$resolvedId",
+          id: resolvedId,
+          relatedInvoiceIds: preservedRelatedInvoiceIds,
+          capsuleType: 'truck',
         );
         order.percentage = "${order.getPercentageValue()}%";
 
@@ -145,7 +158,7 @@ class RentACarWorkflow {
           if (shiftNullable == null) {
             print("シフトを取得できませんでした。一日前で検索します。");
             date = date.subtract(const Duration(days: 1));
-            ShiftCapsule? shiftNullable =
+            shiftNullable =
                 await _spreadsheet.retriveTruckData(date);
             if (shiftNullable == null) {
               GASNotifyService.notifyErrorToGas("""
@@ -166,7 +179,7 @@ class RentACarWorkflow {
               );
             }
           }
-          shift = shiftNullable!;
+          shift = shiftNullable;
         } catch (e, t) {
           GASNotifyService.notifyErrorToGas("faital error : $e \n $t");
           shift = ShiftCapsule(
@@ -195,8 +208,7 @@ class RentACarWorkflow {
         order.BGColor = color.ToRGBSt();
 
         // Save to Firestore
-        String docId = parsedData['予約番号'] ?? DateTime.now().millisecondsSinceEpoch.toString();
-        if (docId == '不明') docId = DateTime.now().millisecondsSinceEpoch.toString();
+        String docId = resolvedId;
         await _firestore.saveDocument(
           collectionId: collectionId,
           docId: docId,
@@ -205,8 +217,10 @@ class RentACarWorkflow {
             "carType": parsedData['クラス'] ?? '',
             "pickupLocation": parsedData['出発店舗'] ?? '',
             "returnDate": parsedData['返却日時'] ?? '',
-            "departureDate": parsedData['出発日時'] ?? '',  
+            "departureDate": parsedData['出発日時'] ?? '',
             'state': State.reserved.name,
+            if (preservedRentacarInvoiceId.isNotEmpty)
+              'rentacarInvoiceId': preservedRentacarInvoiceId,
           },
         );
 
@@ -215,30 +229,7 @@ class RentACarWorkflow {
           await _gmail.markAsRead(message.id!);
           print('Marked email ${message.id} as read.');
         }
-        
-        orders.add(order);
-        if(shift.id == '404'){
-          print("対応するシフトが見つからなかったため、LINE通知を送信します。");        
-          order = OrderCapsule(
-            state : State.unknown,
-            date :   DateFormat('yyyy-MM-dd').format(date),
-            reserver: parsedData['お名前'] ?? '',
-            lastUpdated : DateTime.now(),
-            price : '不明',
-            url : "$baseUrl/order/${order.id}",
-            id : parsedData['予約番号'] ?? '',
-          );
-          await _line.sendOrderNotifications([order], "不正な予約プロセス ${parsedData['予約番号']} について");
-        }
-
       }
-      if (orders.isNotEmpty) {
-        print('Sending LINE notifications for ${orders.length} orders.');
-        await _line.sendOrderNotifications(orders, "レンタカー予約のお知らせ");
-      } else {
-        print('No valid orders to send notifications for.');
-      }
-
     } catch (e, stackTrace) {
       print('An error occurred during the rent-a-car workflow: $e');
       print(stackTrace);
