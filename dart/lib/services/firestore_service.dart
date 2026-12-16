@@ -96,11 +96,280 @@ class _ParsedDateTime {
 class FirestoreService {
   static const String ordersCollection = 'orders';
   static const String invoicesCollection = 'invoices';
+  static const Duration _minDynamicTtl = Duration(minutes: 1);
+  static const Duration _maxDynamicTtl = Duration(days: 7);
+  static const Duration _fallbackTtl = Duration(minutes: 5);
+
+  static final Map<String, OrderRecord> _ordersCache = {};
+  static final Map<String, OrderRecord> _invoicesCache = {};
+  static DateTime? _ordersCacheFetchedAt;
+  static DateTime? _invoicesCacheFetchedAt;
+  static DateTime? _ordersLatestUpdatedAt;
+  static DateTime? _invoicesLatestUpdatedAt;
+  static Future<void>? _ordersFetchFuture;
+  static Future<void>? _invoicesFetchFuture;
+
+  static final Map<String, ({OrderRecord record, DateTime fetchedAt})>
+      _singleOrderCache = {};
+
+  static List<Map<String, dynamic>>? _paymentMatchedCache;
+  static DateTime? _paymentMatchedFetchedAt;
+  static DateTime? _paymentMatchedLatestUpdatedAt;
+  static Future<void>? _paymentMatchedFetchFuture;
+
+  static List<Map<String, dynamic>>? _paymentUnmatchedCache;
+  static DateTime? _paymentUnmatchedFetchedAt;
+  static DateTime? _paymentUnmatchedLatestUpdatedAt;
+  static Future<void>? _paymentUnmatchedFetchFuture;
 
   final FirebaseFirestore _firestore = FirebaseFirestore.instanceFor(
     app: Firebase.app(),
     databaseId: 'truck',
   );
+
+  static DateTime? _extractRecordUpdatedAt(Map<String, dynamic> data) {
+    const keys = [
+      'lastUpdated',
+      'updatedAt',
+      'matchedAt',
+      'createdAt',
+      'paidAt',
+      'depositDate',
+      'date',
+    ];
+    for (final key in keys) {
+      final raw = data[key];
+      if (raw == null) continue;
+      if (raw is Timestamp) return raw.toDate();
+      if (raw is DateTime) return raw;
+      final parsed = parseFlexibleDate(raw.toString()) ??
+          DateTime.tryParse(raw.toString().trim());
+      if (parsed != null) return parsed;
+    }
+    return null;
+  }
+
+  static DateTime? _maxDateTime(DateTime? current, DateTime? candidate) {
+    if (candidate == null) return current;
+    if (current == null || candidate.isAfter(current)) return candidate;
+    return current;
+  }
+
+  /// 最終更新日から閲覧日までの長さを基準に動的 TTL を算出する
+  static Duration computeDynamicTtl(
+    DateTime? latestUpdatedAt, {
+    DateTime? now,
+  }) {
+    if (latestUpdatedAt == null) return _fallbackTtl;
+    final current = now ?? DateTime.now();
+    final age = current.difference(latestUpdatedAt);
+    if (age <= _minDynamicTtl) return _minDynamicTtl;
+    if (age >= _maxDynamicTtl) return _maxDynamicTtl;
+    return age;
+  }
+
+  static bool _isCacheValid(DateTime? fetchedAt, DateTime? latestUpdatedAt) {
+    if (fetchedAt == null) return false;
+    final now = DateTime.now();
+    final ttl = computeDynamicTtl(latestUpdatedAt, now: now);
+    return now.difference(fetchedAt) < ttl;
+  }
+
+  static void invalidateOrdersCache([Iterable<String>? ids]) {
+    if (ids == null) {
+      _ordersCache.clear();
+      _invoicesCache.clear();
+      _ordersCacheFetchedAt = null;
+      _invoicesCacheFetchedAt = null;
+      _ordersLatestUpdatedAt = null;
+      _invoicesLatestUpdatedAt = null;
+      _singleOrderCache.clear();
+      return;
+    }
+    final targetIds = ids.where((id) => id.isNotEmpty).toSet();
+    if (targetIds.isEmpty) return;
+    for (final id in targetIds) {
+      _ordersCache.remove(id);
+      _invoicesCache.remove(id);
+      _singleOrderCache.remove(id);
+    }
+    _ordersCacheFetchedAt = null;
+    _invoicesCacheFetchedAt = null;
+  }
+
+  static void invalidatePaymentCache() {
+    _paymentMatchedCache = null;
+    _paymentMatchedFetchedAt = null;
+    _paymentMatchedLatestUpdatedAt = null;
+    _paymentUnmatchedCache = null;
+    _paymentUnmatchedFetchedAt = null;
+    _paymentUnmatchedLatestUpdatedAt = null;
+  }
+
+  static void clearAllCache() {
+    invalidateOrdersCache();
+    invalidatePaymentCache();
+  }
+
+  static Map<String, dynamic> getCacheStats() {
+    final now = DateTime.now();
+    return {
+      'ordersCount': _ordersCache.length,
+      'ordersFetchedAt': _ordersCacheFetchedAt?.toIso8601String(),
+      'ordersLatestUpdatedAt': _ordersLatestUpdatedAt?.toIso8601String(),
+      'ordersTtlMinutes':
+          computeDynamicTtl(_ordersLatestUpdatedAt, now: now).inMinutes,
+      'ordersValid':
+          _isCacheValid(_ordersCacheFetchedAt, _ordersLatestUpdatedAt),
+      'invoicesCount': _invoicesCache.length,
+      'invoicesFetchedAt': _invoicesCacheFetchedAt?.toIso8601String(),
+      'invoicesLatestUpdatedAt': _invoicesLatestUpdatedAt?.toIso8601String(),
+      'invoicesTtlMinutes':
+          computeDynamicTtl(_invoicesLatestUpdatedAt, now: now).inMinutes,
+      'invoicesValid':
+          _isCacheValid(_invoicesCacheFetchedAt, _invoicesLatestUpdatedAt),
+      'singleCacheCount': _singleOrderCache.length,
+      'paymentMatchedCount': _paymentMatchedCache?.length ?? 0,
+      'paymentMatchedValid':
+          _isCacheValid(_paymentMatchedFetchedAt, _paymentMatchedLatestUpdatedAt),
+      'paymentUnmatchedCount': _paymentUnmatchedCache?.length ?? 0,
+      'paymentUnmatchedValid': _isCacheValid(
+          _paymentUnmatchedFetchedAt, _paymentUnmatchedLatestUpdatedAt),
+    };
+  }
+
+  /// コンソールコマンド等から全キャッシュを破棄してサーバーから強制再取得する
+  Future<Map<String, dynamic>> forceRefreshAllCache() async {
+    final sw = Stopwatch()..start();
+    clearAllCache();
+    await Future.wait([
+      _ensureCollectionCache(ordersCollection, forceRefresh: true),
+      _ensureCollectionCache(invoicesCollection, forceRefresh: true),
+      getPaymentMatchedRecords(forceRefresh: true),
+      getPaymentUnmatchedRecords(forceRefresh: true),
+    ]);
+    sw.stop();
+    return {
+      'elapsedMs': sw.elapsedMilliseconds,
+      ...getCacheStats(),
+    };
+  }
+
+  Future<QuerySnapshot<Map<String, dynamic>>> _getCollectionSnapshot(
+    String collection, {
+    bool forceServer = false,
+  }) async {
+    if (forceServer) {
+      try {
+        return await _firestore
+            .collection(collection)
+            .get(const GetOptions(source: Source.server));
+      } catch (_) {
+        // オフライン等でサーバー取得に失敗した場合は通常取得にフォールバック
+      }
+    }
+    return _firestore.collection(collection).get();
+  }
+
+  Future<DocumentSnapshot<Map<String, dynamic>>> _getDocumentSnapshot(
+    String collection,
+    String id, {
+    bool forceServer = false,
+  }) async {
+    if (forceServer) {
+      try {
+        return await _firestore
+            .collection(collection)
+            .doc(id)
+            .get(const GetOptions(source: Source.server));
+      } catch (_) {
+        // オフライン等でサーバー取得に失敗した場合は通常取得にフォールバック
+      }
+    }
+    return _firestore.collection(collection).doc(id).get();
+  }
+
+  OrderRecord _buildOrderRecord(
+    String id,
+    Map<String, dynamic> rawData,
+    String collection,
+  ) {
+    final data = _normalizeDocData(id, rawData);
+    if (collection == invoicesCollection) {
+      data['capsuleType'] = 'invoice';
+    }
+    return OrderRecord(
+      id: id,
+      capsule: OrderCapsule.fromJson(data),
+      raw: data,
+      collection: collection,
+    );
+  }
+
+  Future<void> _ensureCollectionCache(
+    String collection, {
+    bool forceRefresh = false,
+  }) async {
+    final isInvoices = collection == invoicesCollection;
+    final fetchedAt = isInvoices ? _invoicesCacheFetchedAt : _ordersCacheFetchedAt;
+    final latestUpdated =
+        isInvoices ? _invoicesLatestUpdatedAt : _ordersLatestUpdatedAt;
+
+    if (!forceRefresh && _isCacheValid(fetchedAt, latestUpdated)) {
+      return;
+    }
+
+    final existingFuture = isInvoices ? _invoicesFetchFuture : _ordersFetchFuture;
+    if (existingFuture != null) {
+      await existingFuture;
+      if (!forceRefresh) return;
+    }
+
+    final future = () async {
+      final snap = await _getCollectionSnapshot(
+        collection,
+        forceServer: forceRefresh,
+      );
+      final targetMap = isInvoices ? _invoicesCache : _ordersCache;
+      targetMap.clear();
+      DateTime? maxUpdated;
+      final now = DateTime.now();
+
+      for (final doc in snap.docs) {
+        final record = _buildOrderRecord(doc.id, doc.data(), collection);
+        targetMap[doc.id] = record;
+        _singleOrderCache[doc.id] = (record: record, fetchedAt: now);
+        maxUpdated = _maxDateTime(
+          maxUpdated,
+          _extractRecordUpdatedAt(record.raw),
+        );
+      }
+
+      if (isInvoices) {
+        _invoicesCacheFetchedAt = now;
+        _invoicesLatestUpdatedAt = maxUpdated;
+      } else {
+        _ordersCacheFetchedAt = now;
+        _ordersLatestUpdatedAt = maxUpdated;
+      }
+    }();
+
+    if (isInvoices) {
+      _invoicesFetchFuture = future;
+    } else {
+      _ordersFetchFuture = future;
+    }
+
+    try {
+      await future;
+    } finally {
+      if (isInvoices) {
+        _invoicesFetchFuture = null;
+      } else {
+        _ordersFetchFuture = null;
+      }
+    }
+  }
 
   static String get _historySubCollection {
     const raw = String.fromEnvironment(
@@ -252,16 +521,22 @@ class FirestoreService {
         ordersSub = _firestore.collection(ordersCollection).snapshots().listen(
           (snapshot) {
             ordersById.clear();
+            _ordersCache.clear();
+            DateTime? maxUpdated;
+            final now = DateTime.now();
             for (final doc in snapshot.docs) {
-              final data = _normalizeDocData(doc.id, doc.data());
-              final capsule = OrderCapsule.fromJson(data);
-              ordersById[doc.id] = OrderRecord(
-                id: doc.id,
-                capsule: capsule,
-                raw: data,
-                collection: ordersCollection,
+              final record =
+                  _buildOrderRecord(doc.id, doc.data(), ordersCollection);
+              ordersById[doc.id] = record;
+              _ordersCache[doc.id] = record;
+              _singleOrderCache[doc.id] = (record: record, fetchedAt: now);
+              maxUpdated = _maxDateTime(
+                maxUpdated,
+                _extractRecordUpdatedAt(record.raw),
               );
             }
+            _ordersCacheFetchedAt = now;
+            _ordersLatestUpdatedAt = maxUpdated;
             emitCombined();
           },
           onError: (Object error, StackTrace st) {
@@ -275,17 +550,22 @@ class FirestoreService {
             _firestore.collection(invoicesCollection).snapshots().listen(
           (snapshot) {
             invoicesById.clear();
+            _invoicesCache.clear();
+            DateTime? maxUpdated;
+            final now = DateTime.now();
             for (final doc in snapshot.docs) {
-              final data = _normalizeDocData(doc.id, doc.data());
-              data['capsuleType'] = 'invoice';
-              final capsule = OrderCapsule.fromJson(data);
-              invoicesById[doc.id] = OrderRecord(
-                id: doc.id,
-                capsule: capsule,
-                raw: data,
-                collection: invoicesCollection,
+              final record =
+                  _buildOrderRecord(doc.id, doc.data(), invoicesCollection);
+              invoicesById[doc.id] = record;
+              _invoicesCache[doc.id] = record;
+              _singleOrderCache[doc.id] = (record: record, fetchedAt: now);
+              maxUpdated = _maxDateTime(
+                maxUpdated,
+                _extractRecordUpdatedAt(record.raw),
               );
             }
+            _invoicesCacheFetchedAt = now;
+            _invoicesLatestUpdatedAt = maxUpdated;
             emitCombined();
           },
           onError: (Object error) {
@@ -303,16 +583,50 @@ class FirestoreService {
   }
 
   Future<({String collection, Map<String, dynamic> data})?>
-      _getDocumentWithCollection(String id) async {
+      _getDocumentWithCollection(String id, {bool forceRefresh = false}) async {
+    if (!forceRefresh) {
+      if (_isCacheValid(_invoicesCacheFetchedAt, _invoicesLatestUpdatedAt)) {
+        final cached = _invoicesCache[id];
+        if (cached != null) {
+          return (collection: cached.collection, data: cached.raw);
+        }
+      }
+      if (_isCacheValid(_ordersCacheFetchedAt, _ordersLatestUpdatedAt)) {
+        final cached = _ordersCache[id];
+        if (cached != null) {
+          return (collection: cached.collection, data: cached.raw);
+        }
+      }
+      final singleCached = _singleOrderCache[id];
+      if (singleCached != null &&
+          _isCacheValid(
+            singleCached.fetchedAt,
+            _extractRecordUpdatedAt(singleCached.record.raw),
+          )) {
+        return (
+          collection: singleCached.record.collection,
+          data: singleCached.record.raw,
+        );
+      }
+    }
+
     for (final col in [invoicesCollection, ordersCollection]) {
       try {
-        final doc = await _firestore.collection(col).doc(id).get();
+        final doc = await _getDocumentSnapshot(
+          col,
+          id,
+          forceServer: forceRefresh,
+        );
         if (doc.exists && doc.data() != null) {
-          final data = _normalizeDocData(doc.id, doc.data()!);
-          if (col == invoicesCollection) {
-            data['capsuleType'] = 'invoice';
+          final record = _buildOrderRecord(doc.id, doc.data()!, col);
+          final now = DateTime.now();
+          _singleOrderCache[id] = (record: record, fetchedAt: now);
+          if (col == invoicesCollection && _invoicesCacheFetchedAt != null) {
+            _invoicesCache[id] = record;
+          } else if (col == ordersCollection && _ordersCacheFetchedAt != null) {
+            _ordersCache[id] = record;
           }
-          return (collection: col, data: data);
+          return (collection: col, data: record.raw);
         }
       } catch (e) {
         print('🔥 Firestore GetOrder ($col) Error: $e');
@@ -321,13 +635,19 @@ class FirestoreService {
     return null;
   }
 
-  Future<Map<String, dynamic>?> getOrderById(String id) async {
-    final res = await _getDocumentWithCollection(id);
+  Future<Map<String, dynamic>?> getOrderById(
+    String id, {
+    bool forceRefresh = false,
+  }) async {
+    final res = await _getDocumentWithCollection(id, forceRefresh: forceRefresh);
     return res?.data;
   }
 
-  Future<OrderCapsule?> getOrderCapById(String id) async {
-    return getOrderById(id).then((data) {
+  Future<OrderCapsule?> getOrderCapById(
+    String id, {
+    bool forceRefresh = false,
+  }) async {
+    return getOrderById(id, forceRefresh: forceRefresh).then((data) {
       if (data != null) {
         return OrderCapsule.fromJson(data);
       }
@@ -335,8 +655,11 @@ class FirestoreService {
     });
   }
 
-  Future<OrderRecord?> getOrderRecordById(String id) async {
-    final res = await _getDocumentWithCollection(id);
+  Future<OrderRecord?> getOrderRecordById(
+    String id, {
+    bool forceRefresh = false,
+  }) async {
+    final res = await _getDocumentWithCollection(id, forceRefresh: forceRefresh);
     if (res == null) return null;
     final raw = res.data;
     return OrderRecord(
@@ -347,20 +670,27 @@ class FirestoreService {
     );
   }
 
-  /// トラック予約カプセル（capsuleType != 'invoice'）を日付降順で取得する
-  Future<List<OrderRecord>> getTruckOrders() async {
+  /// 候補として絞り込んだ注文 ID 群をリアルタイム（サーバー優先）で最新取得し、キャッシュも更新する
+  Future<List<OrderRecord>> refreshOrdersByIds(
+    Iterable<String> ids, {
+    bool serverOnly = true,
+  }) async {
+    final uniqueIds = ids.where((id) => id.trim().isNotEmpty).toSet().toList();
+    if (uniqueIds.isEmpty) return [];
+    final results = await Future.wait(
+      uniqueIds.map((id) => getOrderRecordById(id, forceRefresh: serverOnly)),
+    );
+    return results.whereType<OrderRecord>().toList();
+  }
+
+  /// トラック予約カプセル（capsuleType != 'invoice'）を日付降順で取得する（通常はキャッシュ利用）
+  Future<List<OrderRecord>> getTruckOrders({bool forceRefresh = false}) async {
     try {
-      final snapshot = await _firestore.collection(ordersCollection).get();
-      final records = snapshot.docs
-          .map((doc) {
-            final data = _normalizeDocData(doc.id, doc.data());
-            return OrderRecord(
-              id: doc.id,
-              capsule: OrderCapsule.fromJson(data),
-              raw: data,
-              collection: ordersCollection,
-            );
-          })
+      await _ensureCollectionCache(
+        ordersCollection,
+        forceRefresh: forceRefresh,
+      );
+      final records = _ordersCache.values
           .where((record) => record.capsule.isTruckReservation)
           .toList();
 
@@ -469,7 +799,6 @@ class FirestoreService {
     required OrderCapsule order,
     String? parentOrderId,
     String previousParentOrderId = '',
-    String? invoiceImageBase64,
     String? imageUrl,
     String? pdfUrl,
     String? memo,
@@ -536,10 +865,14 @@ class FirestoreService {
         'BGColor': order.BGColor,
         'relatedInvoiceIds': <String>[],
       },
-      if (invoiceImageBase64 != null && invoiceImageBase64.isNotEmpty)
-        'invoiceImageBase64': invoiceImageBase64,
       if (imageUrl != null && imageUrl.isNotEmpty) 'imageUrl': imageUrl,
       if (pdfUrl != null && pdfUrl.isNotEmpty) 'pdfUrl': pdfUrl,
+      if (!isNew &&
+          ((imageUrl != null && imageUrl.isNotEmpty) ||
+              (pdfUrl != null && pdfUrl.isNotEmpty))) ...{
+        'invoiceImageBase64': FieldValue.delete(),
+        'receiptImageBase64': FieldValue.delete(),
+      },
       if (memo != null && memo.trim().isNotEmpty) 'memo': memo.trim(),
       // 領収書スキーマフィールドも同期
       if (isPaid) ...{
@@ -548,8 +881,6 @@ class FirestoreService {
         if (invoice.myCompany.trim().isNotEmpty)
           'receiptIssuer': invoice.myCompany.trim(),
         if (imageUrl != null && imageUrl.isNotEmpty) 'receiptUrl': imageUrl,
-        if (invoiceImageBase64 != null && invoiceImageBase64.isNotEmpty)
-          'receiptImageBase64': invoiceImageBase64,
       },
     };
 
@@ -592,6 +923,7 @@ class FirestoreService {
     }
 
     await batch.commit();
+    invalidateOrdersCache([docId, trimmedPrevParent, effectiveParentId]);
     await _recordOrderHistory(
       docId,
       data,
@@ -660,6 +992,7 @@ class FirestoreService {
     }
 
     await batch.commit();
+    invalidateOrdersCache([invoiceId, trimmedPrev, trimmedNew]);
     await _recordOrderHistory(
       invoiceId,
       {
@@ -674,9 +1007,32 @@ class FirestoreService {
   /// トラック予約に紐づくすべての請求書カプセルを取得する（invoices と orders 双方の parentOrderId / relatedInvoiceIds を統合）
   Future<List<OrderRecord>> getRelatedInvoicesForOrder(
     String truckOrderId,
-    List<String> relatedInvoiceIds,
-  ) async {
+    List<String> relatedInvoiceIds, {
+    bool forceRefresh = false,
+  }) async {
     final Map<String, OrderRecord> byId = {};
+
+    if (!forceRefresh &&
+        _isCacheValid(_ordersCacheFetchedAt, _ordersLatestUpdatedAt) &&
+        _isCacheValid(_invoicesCacheFetchedAt, _invoicesLatestUpdatedAt)) {
+      for (final record in [..._ordersCache.values, ..._invoicesCache.values]) {
+        if (record.id == truckOrderId) continue;
+        if (record.capsule.parentOrderId == truckOrderId ||
+            relatedInvoiceIds.contains(record.id)) {
+          byId[record.id] = record;
+        }
+      }
+      final results = byId.values.toList();
+      results.sort((a, b) {
+        final dateA = parseFlexibleDate(a.capsule.date);
+        final dateB = parseFlexibleDate(b.capsule.date);
+        if (dateA == null && dateB == null) return 0;
+        if (dateA == null) return 1;
+        if (dateB == null) return -1;
+        return dateB.compareTo(dateA);
+      });
+      return results;
+    }
 
     for (final col in [ordersCollection, invoicesCollection]) {
       try {
@@ -686,16 +1042,9 @@ class FirestoreService {
             .get();
         for (final doc in querySnap.docs) {
           if (doc.id == truckOrderId) continue;
-          final data = _normalizeDocData(doc.id, doc.data());
-          if (col == invoicesCollection) {
-            data['capsuleType'] = 'invoice';
-          }
-          byId[doc.id] = OrderRecord(
-            id: doc.id,
-            capsule: OrderCapsule.fromJson(data),
-            raw: data,
-            collection: col,
-          );
+          final record = _buildOrderRecord(doc.id, doc.data(), col);
+          byId[doc.id] = record;
+          _singleOrderCache[doc.id] = (record: record, fetchedAt: DateTime.now());
         }
       } catch (e) {
         print('🔥 Firestore Query Related Invoices ($col) Error: $e');
@@ -708,7 +1057,8 @@ class FirestoreService {
           byId.containsKey(invoiceId)) {
         continue;
       }
-      final record = await getOrderRecordById(invoiceId);
+      final record =
+          await getOrderRecordById(invoiceId, forceRefresh: forceRefresh);
       if (record != null) {
         byId[record.id] = record;
       }
@@ -733,7 +1083,6 @@ class FirestoreService {
     required int amount,
     required String issuer,
     String? receiptUrl,
-    String? receiptImageBase64,
     bool markAsPaid = true,
     bool updatePrice = true,
   }) async {
@@ -788,7 +1137,6 @@ class FirestoreService {
       order: order,
       parentOrderId: truckOrderId,
       previousParentOrderId: existingRentacar?.capsule.parentOrderId ?? '',
-      invoiceImageBase64: receiptImageBase64,
       imageUrl: receiptUrl,
       invoiceCategory: 'rentacar',
     );
@@ -810,6 +1158,7 @@ class FirestoreService {
       },
     };
     await truckRef.set(truckUpdate, SetOptions(merge: true));
+    invalidateOrdersCache([truckOrderId, invId]);
     return invId;
   }
 
@@ -857,6 +1206,7 @@ class FirestoreService {
     };
 
     await newDocRef.set(data);
+    invalidateOrdersCache([newId]);
     return newId;
   }
 
@@ -877,7 +1227,6 @@ class FirestoreService {
     int? receiptAmount,
     String receiptIssuer = '',
     String? receiptUrl,
-    String? receiptImageBase64,
     String? imageUrl,
   }) async {
     final isNew = existingOrderId == null || existingOrderId.trim().isEmpty;
@@ -922,7 +1271,6 @@ class FirestoreService {
     final bool hasInvoicePayload = state == State.unpaid ||
         state == State.paid ||
         effectiveReceiptUrl != null ||
-        (receiptImageBase64 != null && receiptImageBase64.isNotEmpty) ||
         targetRentacarInvoiceId != null;
 
     final data = <String, dynamic>{
@@ -963,6 +1311,7 @@ class FirestoreService {
     };
 
     await docRef.set(data, SetOptions(merge: true));
+    invalidateOrdersCache([docId]);
     await _recordOrderHistory(
       docId,
       data,
@@ -1009,7 +1358,6 @@ class FirestoreService {
         order: invoiceOrder,
         parentOrderId: docId,
         previousParentOrderId: docId,
-        invoiceImageBase64: receiptImageBase64,
         imageUrl: effectiveReceiptUrl,
         invoiceCategory: 'rentacar',
       );
@@ -1163,8 +1511,6 @@ class FirestoreService {
     final receiptDate = sourceData['receiptDate']?.toString().trim() ?? '';
     final receiptIssuer = sourceData['receiptIssuer']?.toString().trim() ?? '';
     final receiptUrl = sourceData['receiptUrl']?.toString().trim() ?? '';
-    final receiptImageBase64 =
-        sourceData['receiptImageBase64']?.toString().trim() ?? '';
 
     int? parsedAmount;
     final rawAmount = sourceData['receiptAmount'];
@@ -1211,8 +1557,6 @@ class FirestoreService {
         capsuleType: 'invoice',
       ),
       parentOrderId: targetId,
-      invoiceImageBase64:
-          receiptImageBase64.isNotEmpty ? receiptImageBase64 : null,
       imageUrl: receiptUrl.isNotEmpty ? receiptUrl : null,
       invoiceCategory: 'rentacar',
     );
@@ -1226,6 +1570,7 @@ class FirestoreService {
       'receiptImageBase64': FieldValue.delete(),
       'lastUpdated': nowIso,
     });
+    invalidateOrdersCache([sourceId, targetId]);
   }
 
   /// トラック予約または請求書カプセルを削除し、相互参照もクリーンアップする
@@ -1308,38 +1653,23 @@ class FirestoreService {
     }
 
     await batch.commit();
+    invalidateOrdersCache([orderId]);
   }
 
-  /// 通帳照合用に全 OrderRecord（orders + invoices）を取得する（未払いを優先、日付降順）
-  Future<List<OrderRecord>> getAllOrdersForMatching() async {
+  /// 通帳照合用に全 OrderRecord（orders + invoices）を取得する（未払いを優先、日付降順・通常はキャッシュ利用）
+  Future<List<OrderRecord>> getAllOrdersForMatching({
+    bool forceRefresh = false,
+  }) async {
     try {
-      final results = await Future.wait([
-        _firestore.collection(ordersCollection).get(),
-        _firestore.collection(invoicesCollection).get(),
+      await Future.wait([
+        _ensureCollectionCache(ordersCollection, forceRefresh: forceRefresh),
+        _ensureCollectionCache(invoicesCollection, forceRefresh: forceRefresh),
       ]);
-      final ordersSnap = results[0];
-      final invoicesSnap = results[1];
 
-      final byId = <String, OrderRecord>{};
-      for (final doc in ordersSnap.docs) {
-        final data = _normalizeDocData(doc.id, doc.data());
-        byId[doc.id] = OrderRecord(
-          id: doc.id,
-          capsule: OrderCapsule.fromJson(data),
-          raw: data,
-          collection: ordersCollection,
-        );
-      }
-      for (final doc in invoicesSnap.docs) {
-        final data = _normalizeDocData(doc.id, doc.data());
-        data['capsuleType'] = 'invoice';
-        byId[doc.id] = OrderRecord(
-          id: doc.id,
-          capsule: OrderCapsule.fromJson(data),
-          raw: data,
-          collection: invoicesCollection,
-        );
-      }
+      final byId = <String, OrderRecord>{
+        ..._ordersCache,
+        ..._invoicesCache,
+      };
 
       final records = byId.values.toList();
       records.sort((a, b) {
@@ -1363,7 +1693,7 @@ class FirestoreService {
 
   /// 重複判定用に既存の入金記録（payment/matched/records と payment/unmatched/records）を日付_金額キーで取得する
   Future<Map<String, List<Map<String, dynamic>>>>
-      getExistingPaymentRecordsByKey() async {
+      getExistingPaymentRecordsByKey({bool forceRefresh = false}) async {
     final Map<String, List<Map<String, dynamic>>> byKey = {};
 
     void addRecord(String date, int amount, Map<String, dynamic> info) {
@@ -1372,32 +1702,31 @@ class FirestoreService {
       byKey.putIfAbsent(key, () => []).add(info);
     }
 
-    Future<void> collectFrom(String path, String sourceLabel) async {
-      try {
-        final snap = await _firestore.collection(path).get();
-        for (final doc in snap.docs) {
-          final d = doc.data();
-          final date = d['depositDate']?.toString() ?? '';
-          final rawAmt = d['amount'];
-          final amount = rawAmt is num
-              ? rawAmt.toInt()
-              : int.tryParse(rawAmt?.toString() ?? '') ?? 0;
-          addRecord(date, amount, {
-            'id': doc.id,
-            'source': sourceLabel,
-            'institution': d['institution']?.toString() ?? '',
-            'orderId': d['orderId']?.toString() ?? '',
-            'orderObjectName': d['orderObjectName']?.toString() ?? '',
-            'reason': d['reason']?.toString() ?? '',
-          });
-        }
-      } catch (e) {
-        print('🔥 Firestore Read $path Error: $e');
+    final results = await Future.wait([
+      getPaymentMatchedRecords(forceRefresh: forceRefresh),
+      getPaymentUnmatchedRecords(forceRefresh: forceRefresh),
+    ]);
+
+    void collectList(List<Map<String, dynamic>> records, String sourceLabel) {
+      for (final d in records) {
+        final date = d['depositDate']?.toString() ?? '';
+        final rawAmt = d['amount'];
+        final amount = rawAmt is num
+            ? rawAmt.toInt()
+            : int.tryParse(rawAmt?.toString() ?? '') ?? 0;
+        addRecord(date, amount, {
+          'id': d['id']?.toString() ?? '',
+          'source': sourceLabel,
+          'institution': d['institution']?.toString() ?? '',
+          'orderId': d['orderId']?.toString() ?? '',
+          'orderObjectName': d['orderObjectName']?.toString() ?? '',
+          'reason': d['reason']?.toString() ?? '',
+        });
       }
     }
 
-    await collectFrom('payment/matched/records', 'matched');
-    await collectFrom('payment/unmatched/records', 'unmatched');
+    collectList(results[0], 'matched');
+    collectList(results[1], 'unmatched');
 
     return byKey;
   }
@@ -1483,6 +1812,8 @@ class FirestoreService {
     });
 
     await batch.commit();
+    invalidateOrdersCache([order.id, order.capsule.parentOrderId]);
+    invalidatePaymentCache();
     await _recordOrderHistory(
       order.id,
       {
@@ -1521,45 +1852,119 @@ class FirestoreService {
       if (passbookImageUrl != null && passbookImageUrl.isNotEmpty)
         'passbookImageUrl': passbookImageUrl,
     });
+    invalidatePaymentCache();
   }
 
-  /// payment/matched/records の一覧を新しい順で取得する
-  Future<List<Map<String, dynamic>>> getPaymentMatchedRecords() async {
+  /// payment/matched/records の一覧を新しい順で取得する（通常はキャッシュ利用）
+  Future<List<Map<String, dynamic>>> getPaymentMatchedRecords({
+    bool forceRefresh = false,
+  }) async {
     try {
-      final snap = await _firestore.collection('payment/matched/records').get();
-      final list = snap.docs.map((doc) {
-        final data = Map<String, dynamic>.from(doc.data());
-        data['id'] = doc.id;
-        return data;
-      }).toList();
-      list.sort((a, b) {
-        final dateA = a['depositDate']?.toString() ?? '';
-        final dateB = b['depositDate']?.toString() ?? '';
-        return dateB.compareTo(dateA);
-      });
-      return list;
+      if (!forceRefresh &&
+          _paymentMatchedCache != null &&
+          _isCacheValid(
+            _paymentMatchedFetchedAt,
+            _paymentMatchedLatestUpdatedAt,
+          )) {
+        return List<Map<String, dynamic>>.from(_paymentMatchedCache!);
+      }
+      if (_paymentMatchedFetchFuture != null) {
+        await _paymentMatchedFetchFuture;
+        if (!forceRefresh && _paymentMatchedCache != null) {
+          return List<Map<String, dynamic>>.from(_paymentMatchedCache!);
+        }
+      }
+
+      final future = () async {
+        final snap = await _getCollectionSnapshot(
+          'payment/matched/records',
+          forceServer: forceRefresh,
+        );
+        DateTime? maxUpdated;
+        final list = snap.docs.map((doc) {
+          final data = Map<String, dynamic>.from(doc.data());
+          data['id'] = doc.id;
+          maxUpdated = _maxDateTime(
+            maxUpdated,
+            _extractRecordUpdatedAt(data),
+          );
+          return data;
+        }).toList();
+        list.sort((a, b) {
+          final dateA = a['depositDate']?.toString() ?? '';
+          final dateB = b['depositDate']?.toString() ?? '';
+          return dateB.compareTo(dateA);
+        });
+        _paymentMatchedCache = list;
+        _paymentMatchedFetchedAt = DateTime.now();
+        _paymentMatchedLatestUpdatedAt = maxUpdated;
+      }();
+
+      _paymentMatchedFetchFuture = future;
+      try {
+        await future;
+      } finally {
+        _paymentMatchedFetchFuture = null;
+      }
+      return List<Map<String, dynamic>>.from(_paymentMatchedCache ?? const []);
     } catch (e) {
       print('🔥 Firestore GetMatchedRecords Error: $e');
       return [];
     }
   }
 
-  /// payment/unmatched/records の一覧を新しい順で取得する
-  Future<List<Map<String, dynamic>>> getPaymentUnmatchedRecords() async {
+  /// payment/unmatched/records の一覧を新しい順で取得する（通常はキャッシュ利用）
+  Future<List<Map<String, dynamic>>> getPaymentUnmatchedRecords({
+    bool forceRefresh = false,
+  }) async {
     try {
-      final snap =
-          await _firestore.collection('payment/unmatched/records').get();
-      final list = snap.docs.map((doc) {
-        final data = Map<String, dynamic>.from(doc.data());
-        data['id'] = doc.id;
-        return data;
-      }).toList();
-      list.sort((a, b) {
-        final dateA = a['depositDate']?.toString() ?? '';
-        final dateB = b['depositDate']?.toString() ?? '';
-        return dateB.compareTo(dateA);
-      });
-      return list;
+      if (!forceRefresh &&
+          _paymentUnmatchedCache != null &&
+          _isCacheValid(
+            _paymentUnmatchedFetchedAt,
+            _paymentUnmatchedLatestUpdatedAt,
+          )) {
+        return List<Map<String, dynamic>>.from(_paymentUnmatchedCache!);
+      }
+      if (_paymentUnmatchedFetchFuture != null) {
+        await _paymentUnmatchedFetchFuture;
+        if (!forceRefresh && _paymentUnmatchedCache != null) {
+          return List<Map<String, dynamic>>.from(_paymentUnmatchedCache!);
+        }
+      }
+
+      final future = () async {
+        final snap = await _getCollectionSnapshot(
+          'payment/unmatched/records',
+          forceServer: forceRefresh,
+        );
+        DateTime? maxUpdated;
+        final list = snap.docs.map((doc) {
+          final data = Map<String, dynamic>.from(doc.data());
+          data['id'] = doc.id;
+          maxUpdated = _maxDateTime(
+            maxUpdated,
+            _extractRecordUpdatedAt(data),
+          );
+          return data;
+        }).toList();
+        list.sort((a, b) {
+          final dateA = a['depositDate']?.toString() ?? '';
+          final dateB = b['depositDate']?.toString() ?? '';
+          return dateB.compareTo(dateA);
+        });
+        _paymentUnmatchedCache = list;
+        _paymentUnmatchedFetchedAt = DateTime.now();
+        _paymentUnmatchedLatestUpdatedAt = maxUpdated;
+      }();
+
+      _paymentUnmatchedFetchFuture = future;
+      try {
+        await future;
+      } finally {
+        _paymentUnmatchedFetchFuture = null;
+      }
+      return List<Map<String, dynamic>>.from(_paymentUnmatchedCache ?? const []);
     } catch (e) {
       print('🔥 Firestore GetUnmatchedRecords Error: $e');
       return [];
@@ -1609,6 +2014,8 @@ class FirestoreService {
         .collection('payment/unmatched/records')
         .doc(unmatchedDocId)
         .delete();
+    invalidateOrdersCache(orders.map((o) => o.id));
+    invalidatePaymentCache();
   }
 
   static State _parseState(dynamic raw) {
@@ -2070,6 +2477,8 @@ class FirestoreService {
     batch.set(targetRef, mergedData, SetOptions(merge: true));
     batch.delete(sourceRef);
     await batch.commit();
+    invalidateOrdersCache([targetId, sourceId]);
+    invalidatePaymentCache();
 
     await _recordOrderHistory(
       targetId,
@@ -2090,6 +2499,7 @@ class FirestoreService {
   Future<void> addOrder(Map<String, dynamic> orderData,String collectionName) async {
     try {
       await _firestore.collection(collectionName).add(orderData);
+      invalidateOrdersCache();
     } catch (e) {
       print('Firestore AddOrder Error: $e');
     }
@@ -2099,6 +2509,7 @@ class FirestoreService {
   Future<void> setOrder(String id, Map<String, dynamic> orderData,String collectionName) async {
     try {
       await _firestore.collection(collectionName).doc(id).set(orderData);
+      invalidateOrdersCache([id]);
     } catch (e) {
       print('Firestore SetOrder Error: $e');
     }

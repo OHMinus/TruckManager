@@ -12,86 +12,89 @@ class HSL {
   HSL(this.H, this.S, this.L);
 
   static HSL FromRGB(int r, int g, int b) {
-    final cMax = max(r, max(g, b)).toInt();
-    final cMin = min(r, min(b, g)).toInt();
+    final rf = r.clamp(0, 255) / 255.0;
+    final gf = g.clamp(0, 255) / 255.0;
+    final bf = b.clamp(0, 255) / 255.0;
+    final cMax = max(rf, max(gf, bf));
+    final cMin = min(rf, min(gf, bf));
+    final delta = cMax - cMin;
 
-    int h = 0;
-    double s = 0.0;
-    double l = 0.0;
-
-    if (cMax == cMin) {
-      h = 0;
-    } else if (cMax == r) {
-      h = ((g - b) / (cMax - cMin) * 60).toInt();
-    } else if (cMax == g) {
-      h = ((b - r) / (cMax - cMin) * 60).toInt();
-      h += 120;
-    } else {
-      h = ((r - g) / (cMax - cMin) * 60).toInt();
-      h += 240;
+    double h = 0.0;
+    if (delta != 0) {
+      if (cMax == rf) {
+        h = 60.0 * (((gf - bf) / delta) % 6);
+      } else if (cMax == gf) {
+        h = 60.0 * (((bf - rf) / delta) + 2);
+      } else {
+        h = 60.0 * (((rf - gf) / delta) + 4);
+      }
     }
 
-    h = h % 360;
+    final hInt = ((h.round() % 360) + 360) % 360;
+    final l = (cMax + cMin) / 2.0;
+    final s = delta == 0 ? 0.0 : delta / (1.0 - (2.0 * l - 1.0).abs());
 
-    l = (cMax + cMin) / 2.0 / 255.0;
-    s = (cMax - cMin) / 1 - (2 * l - 1).abs();
-
-    l *= 100;
-    s *= 100;
-
-    return HSL(h, s, l);
+    return HSL(
+      hInt,
+      (s * 100.0).clamp(0.0, 100.0),
+      (l * 100.0).clamp(0.0, 100.0),
+    );
   }
 
   static HSL FromRGBSt(String rgb) {
-    final r = int.parse(rgb.substring(0, 2), radix: 16);
-    final g = int.parse(rgb.substring(2, 4), radix: 16);
-    final b = int.parse(rgb.substring(4, 6), radix: 16);
+    final cleaned = rgb.trim().replaceFirst('#', '');
+    if (!RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(cleaned)) {
+      return FromRGB(0x33, 0x33, 0x33);
+    }
+    final r = int.parse(cleaned.substring(0, 2), radix: 16);
+    final g = int.parse(cleaned.substring(2, 4), radix: 16);
+    final b = int.parse(cleaned.substring(4, 6), radix: 16);
     return FromRGB(r, g, b);
   }
 
   (int, int, int) ToRGB() {
-    int r;
-    int g;
-    int b;
-    double cmax = 2.55 * (L + L * (S / 100));
-    double cmin = 2.55 * (L + L * (S / 100));
-    double cdelta = cmax - cmin;
-    int vGet(int offset, int direction) {
-      return (direction * (offset - H) / 60 * cdelta + cmin).toInt();
-    }
-    if (H < 60) {
-      r = cmax.toInt();
-      b = cmin.toInt();
-      g = vGet(0, 1);
-    } else if (H < 120) {
-      r = vGet(120, 1);
-      g = cmax.toInt();
-      b = cmax.toInt();
-    } else if (H < 180) {
-      r = cmin.toInt();
-      g = cmax.toInt();
-      b = vGet(120, -1);
-    } else if (H < 240) {
-      r = cmin.toInt();
-      g = vGet(240, 1);
-      b = cmax.toInt();
-    } else if (H < 300) {
-      r = vGet(240, -1);
-      g = cmin.toInt();
-      b = cmax.toInt();
+    final h = ((H % 360) + 360) % 360;
+    final sNorm = (S / 100.0).clamp(0.0, 1.0);
+    final lNorm = (L >= 0.0 && L <= 1.0 ? L : L / 100.0).clamp(0.0, 1.0);
+
+    final c = (1.0 - (2.0 * lNorm - 1.0).abs()) * sNorm;
+    final x = c * (1.0 - (((h / 60.0) % 2) - 1.0).abs());
+    final m = lNorm - c / 2.0;
+
+    double r1 = 0;
+    double g1 = 0;
+    double b1 = 0;
+    if (h < 60) {
+      r1 = c;
+      g1 = x;
+    } else if (h < 120) {
+      r1 = x;
+      g1 = c;
+    } else if (h < 180) {
+      g1 = c;
+      b1 = x;
+    } else if (h < 240) {
+      g1 = x;
+      b1 = c;
+    } else if (h < 300) {
+      r1 = x;
+      b1 = c;
     } else {
-      r = cmax.toInt();
-      g = cmin.toInt();
-      b = vGet(360, 1);
+      r1 = c;
+      b1 = x;
     }
+
+    final r = ((r1 + m) * 255.0).round().clamp(0, 255);
+    final g = ((g1 + m) * 255.0).round().clamp(0, 255);
+    final b = ((b1 + m) * 255.0).round().clamp(0, 255);
     return (r, g, b);
   }
 
   String ToRGBSt() {
     final tuple = ToRGB();
-    final r = tuple.$1.toRadixString(16).padLeft(2, '0');
-    final g = tuple.$2.toRadixString(16).padLeft(2, '0');
-    final b = tuple.$3.toRadixString(16).padLeft(2, '0');
+    final r = tuple.$1.clamp(0, 255).toRadixString(16).padLeft(2, '0');
+    final g = tuple.$2.clamp(0, 255).toRadixString(16).padLeft(2, '0');
+    final b = tuple.$3.clamp(0, 255).toRadixString(16).padLeft(2, '0');
     return "$r$g$b".toUpperCase();
   }
 }

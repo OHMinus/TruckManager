@@ -10,10 +10,12 @@ import 'pages/payment_history_page.dart';
 import 'pages/truck_order_form.dart';
 import 'pages/usage_history_splitter_page.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'services/console_commands.dart';
 
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  registerConsoleCommands();
   // Using placeholders for FirebaseOptions so it compiles without a valid firebase_options.dart.
   // The user should replace these with actual credentials to use it online.
   try {

@@ -32,7 +32,6 @@ class TruckOrderFormPage extends StatefulWidget {
 }
 
 class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
-  static const int _maxInlineImageBytes = 350 * 1024;
   static const List<String> _presetCarTypes = [
     'アルミトラック 標準',
     'アルミトラック ロング',
@@ -404,10 +403,8 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
       final issuer = _receiptIssuerController.text.trim();
       final receiptDate = _receiptDateController.text.trim();
 
-      String? imageBase64;
       String? driveUrl;
       String? driveWarning;
-      bool imageSkippedForSize = false;
 
       if (_imageBytes != null) {
         final isPaid = _selectedState == model.State.paid;
@@ -449,17 +446,10 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
         if (driveUrl == null) {
           driveWarning = _gdriveService.lastError ?? 'Google Drive への保存に失敗しました';
         }
-
-        if (processedBytes.lengthInBytes <= _maxInlineImageBytes) {
-          imageBase64 = base64Encode(processedBytes);
-        } else {
-          imageSkippedForSize = true;
-        }
       }
 
       final isPaid = _selectedState == model.State.paid;
       final effectiveDriveUrl = driveUrl ?? _existingImageUrl;
-      final effectiveBase64 = imageBase64 ?? _existingImageBase64;
       final savedId = await _firestoreService.upsertTruckOrder(
         existingOrderId: _editingOrderId,
         existingRentacarInvoiceId: _existingRentacarInvoiceId,
@@ -476,7 +466,6 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
         receiptAmount: isPaid ? parsedAmount : null,
         receiptIssuer: issuer,
         receiptUrl: isPaid ? effectiveDriveUrl : null,
-        receiptImageBase64: effectiveBase64,
         imageUrl: !isPaid ? effectiveDriveUrl : null,
       );
 
@@ -485,11 +474,9 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
 
       final String msg;
       if (driveUrl != null) {
-        msg = 'ウォーターマーク付き画像を Google Drive と Firestore に保存しました。';
+        msg = 'ウォーターマーク付き画像を Google Drive に保存しました。';
       } else if (driveWarning != null) {
         msg = 'トラック予約を保存しました（Google Drive 保存失敗: $driveWarning）';
-      } else if (imageSkippedForSize) {
-        msg = 'トラック予約を保存しました（画像サイズが大きいためインライン画像は省略されました）';
       } else {
         msg = _editingOrderId != null
             ? 'トラック予約を更新しました。'

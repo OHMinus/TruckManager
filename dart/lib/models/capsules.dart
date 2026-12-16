@@ -59,6 +59,7 @@ class OrderCapsule {
       'objectName': objectName,
       'lastUpdated': lastUpdated,
       'url': url,
+      'BGColor': BGColor,
       'id': id,
       'reserver': reserver,
       'isLineSent': isLineSent,
