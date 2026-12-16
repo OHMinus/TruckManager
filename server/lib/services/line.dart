@@ -67,6 +67,21 @@ class LineNotifyService {
   String _safeValue(String? value) =>
       (value == null || value.isEmpty) ? ' ' : value;
 
+  /// LINE Flex Message の backgroundColor に使用できる有効な #RRGGBB / #RRGGBBAA 形式へ正規化する
+  static String normalizeBackgroundColor(
+    String? value, {
+    String fallback = '#27ACB2',
+  }) {
+    final trimmed = (value ?? '').trim();
+    final withoutHash =
+        trimmed.startsWith('#') ? trimmed.substring(1).trim() : trimmed;
+    final hexPattern = RegExp(r'^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$');
+    if (hexPattern.hasMatch(withoutHash)) {
+      return '#${withoutHash.toUpperCase()}';
+    }
+    return fallback;
+  }
+
   /// 汎用的なテキストメッセージ送信メソッド（エラー通知等に使用）
   Future<String> sendTextMessage({
     required String text,
@@ -219,9 +234,9 @@ class LineNotifyService {
         replaced = replaced.replaceAll('{{url}}', _safeValue(order.url));
         replaced =
             replaced.replaceAll('{{reserver}}', _safeValue(order.reserver));
-        print("BGColor : #${_safeValue(order.BGColor)}");
-        replaced =
-            replaced.replaceAll('{{bgColor}}', "#${_safeValue(order.BGColor)}");
+        final bgColor = normalizeBackgroundColor(order.BGColor);
+        print("BGColor : $bgColor");
+        replaced = replaced.replaceAll('{{bgColor}}', bgColor);
 
         // 文字列からMapにデコード
         Map<String, dynamic> bubble = jsonDecode(replaced) as Map<String, dynamic>;
