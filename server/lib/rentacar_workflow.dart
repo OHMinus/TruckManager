@@ -30,7 +30,6 @@ class RentACarWorkflow {
       }
 
       print('Found ${messages.length} rent-a-car emails.');
-      var orders = <OrderCapsule>[];
       for (final messageMeta in messages) {
         final message = await _gmail.getMessageDetails(messageMeta.id!);
         final body = _gmail.getPlainTextBody(message);
@@ -230,10 +229,7 @@ class RentACarWorkflow {
           await _gmail.markAsRead(message.id!);
           print('Marked email ${message.id} as read.');
         }
-        
-        orders.add(order);
       }
-
     } catch (e, stackTrace) {
       print('An error occurred during the rent-a-car workflow: $e');
       print(stackTrace);

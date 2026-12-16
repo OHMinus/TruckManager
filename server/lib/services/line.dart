@@ -225,20 +225,13 @@ class LineNotifyService {
             replaced.replaceAll('{{percentage}}', _safeValue(order.percentage));
         replaced = replaced.replaceAll('{{date}}', _safeValue(displayDate));
         replaced = replaced.replaceAll('{{price}}', _safeValue(order.price));
-        replaced =
-            replaced.replaceAll('{{Object}}', _safeValue(order.objectName));
+        replaced = replaced.replaceAll('{{Object}}', _safeValue(order.objectName));
         replaced = replaced.replaceAll(
-            '{{Last}}',
-            _safeValue(
-                "${order.lastUpdated!.month}/${order.lastUpdated!.day}"));
+            '{{Last}}', _safeValue("${order.lastUpdated!.month}/${order.lastUpdated!.day}"));
         replaced = replaced.replaceAll('{{url}}', _safeValue(order.url));
-        replaced =
-            replaced.replaceAll('{{reserver}}', _safeValue(order.reserver));
-        final bgColor = normalizeBackgroundColor(order.BGColor);
-        print("BGColor : $bgColor");
-        replaced = replaced.replaceAll('{{bgColor}}', bgColor);
+        replaced = replaced.replaceAll('{{reserver}}', _safeValue(order.reserver));
+        replaced = replaced.replaceAll('{{bgColor}}', "#${_safeValue(order.BGColor)}");
 
-        // 文字列からMapにデコード
         Map<String, dynamic> bubble = jsonDecode(replaced) as Map<String, dynamic>;
 
         // URLが不正（null、空文字、または空白のみ）か判定
@@ -251,26 +244,38 @@ class LineNotifyService {
             item['type'] == 'button' || item['type'] == 'separator'
           );
         }
-        
+
         return bubble;
       }).toList();
 
-      final statusCode = await sendFlexMessage(
-        to: destinationId,
-        altText: altText,
-        contents: {
-          "type": "carousel",
-          "contents": carouselContents
-        },
-      );
+      // 3. APIの制限（最大12個）を回避するため、リストを分割して送信
+      const int maxBubblesPerCarousel = 10; // 安全マージンを取って10個ずつ（最大12個まで可）
+      String lastStatusCode = "200";
 
-      if (statusCode == '200') {
-        for (final order in orders) {
-          order.isLineSent = true;
-        }
+      for (int i = 0; i < carouselContents.length; i += maxBubblesPerCarousel) {
+        // 部分リスト（チャンク）の終了インデックスを計算
+        final end = (i + maxBubblesPerCarousel < carouselContents.length)
+            ? i + maxBubblesPerCarousel
+            : carouselContents.length;
+        
+        final chunk = carouselContents.sublist(i, end);
+
+        // 複数回送信される場合、altTextにページ数をつけてあげると親切です
+        final int currentPage = (i ~/ maxBubblesPerCarousel) + 1;
+        final int totalPages = (carouselContents.length / maxBubblesPerCarousel).ceil();
+        final displayAltText = totalPages > 1 ? "$altText ($currentPage/$totalPages)" : altText;
+
+        lastStatusCode = await sendFlexMessage(
+          to: destinationId,
+          altText: displayAltText,
+          contents: {
+            "type": "carousel",
+            "contents": chunk
+          },
+        );
       }
 
-      return statusCode;
+      return lastStatusCode;
     } catch (e, stackTrace) {
       print('LINEサービス内でエラーが発生しました: $e');
       await GASNotifyService.notifyErrorToGas(
