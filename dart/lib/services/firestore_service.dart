@@ -799,7 +799,6 @@ class FirestoreService {
     required OrderCapsule order,
     String? parentOrderId,
     String previousParentOrderId = '',
-    String? invoiceImageBase64,
     String? imageUrl,
     String? pdfUrl,
     String? memo,
@@ -866,10 +865,14 @@ class FirestoreService {
         'BGColor': order.BGColor,
         'relatedInvoiceIds': <String>[],
       },
-      if (invoiceImageBase64 != null && invoiceImageBase64.isNotEmpty)
-        'invoiceImageBase64': invoiceImageBase64,
       if (imageUrl != null && imageUrl.isNotEmpty) 'imageUrl': imageUrl,
       if (pdfUrl != null && pdfUrl.isNotEmpty) 'pdfUrl': pdfUrl,
+      if (!isNew &&
+          ((imageUrl != null && imageUrl.isNotEmpty) ||
+              (pdfUrl != null && pdfUrl.isNotEmpty))) ...{
+        'invoiceImageBase64': FieldValue.delete(),
+        'receiptImageBase64': FieldValue.delete(),
+      },
       if (memo != null && memo.trim().isNotEmpty) 'memo': memo.trim(),
       // 領収書スキーマフィールドも同期
       if (isPaid) ...{
@@ -878,8 +881,6 @@ class FirestoreService {
         if (invoice.myCompany.trim().isNotEmpty)
           'receiptIssuer': invoice.myCompany.trim(),
         if (imageUrl != null && imageUrl.isNotEmpty) 'receiptUrl': imageUrl,
-        if (invoiceImageBase64 != null && invoiceImageBase64.isNotEmpty)
-          'receiptImageBase64': invoiceImageBase64,
       },
     };
 
@@ -1082,7 +1083,6 @@ class FirestoreService {
     required int amount,
     required String issuer,
     String? receiptUrl,
-    String? receiptImageBase64,
     bool markAsPaid = true,
     bool updatePrice = true,
   }) async {
@@ -1137,7 +1137,6 @@ class FirestoreService {
       order: order,
       parentOrderId: truckOrderId,
       previousParentOrderId: existingRentacar?.capsule.parentOrderId ?? '',
-      invoiceImageBase64: receiptImageBase64,
       imageUrl: receiptUrl,
       invoiceCategory: 'rentacar',
     );
@@ -1228,7 +1227,6 @@ class FirestoreService {
     int? receiptAmount,
     String receiptIssuer = '',
     String? receiptUrl,
-    String? receiptImageBase64,
     String? imageUrl,
   }) async {
     final isNew = existingOrderId == null || existingOrderId.trim().isEmpty;
@@ -1273,7 +1271,6 @@ class FirestoreService {
     final bool hasInvoicePayload = state == State.unpaid ||
         state == State.paid ||
         effectiveReceiptUrl != null ||
-        (receiptImageBase64 != null && receiptImageBase64.isNotEmpty) ||
         targetRentacarInvoiceId != null;
 
     final data = <String, dynamic>{
@@ -1361,7 +1358,6 @@ class FirestoreService {
         order: invoiceOrder,
         parentOrderId: docId,
         previousParentOrderId: docId,
-        invoiceImageBase64: receiptImageBase64,
         imageUrl: effectiveReceiptUrl,
         invoiceCategory: 'rentacar',
       );
@@ -1515,8 +1511,6 @@ class FirestoreService {
     final receiptDate = sourceData['receiptDate']?.toString().trim() ?? '';
     final receiptIssuer = sourceData['receiptIssuer']?.toString().trim() ?? '';
     final receiptUrl = sourceData['receiptUrl']?.toString().trim() ?? '';
-    final receiptImageBase64 =
-        sourceData['receiptImageBase64']?.toString().trim() ?? '';
 
     int? parsedAmount;
     final rawAmount = sourceData['receiptAmount'];
@@ -1563,8 +1557,6 @@ class FirestoreService {
         capsuleType: 'invoice',
       ),
       parentOrderId: targetId,
-      invoiceImageBase64:
-          receiptImageBase64.isNotEmpty ? receiptImageBase64 : null,
       imageUrl: receiptUrl.isNotEmpty ? receiptUrl : null,
       invoiceCategory: 'rentacar',
     );

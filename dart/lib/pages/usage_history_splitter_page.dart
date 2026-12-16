@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -106,8 +105,6 @@ class UsageHistorySplitterPage extends StatefulWidget {
 }
 
 class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
-  static const int _maxInlineImageBytes = 350 * 1024;
-
   final ImagePicker _picker = ImagePicker();
   final AiService _aiService = AiService();
   final WatermarkService _watermarkService = WatermarkService();
@@ -1088,41 +1085,6 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     return '${rec.capsule.date} | $name';
   }
 
-  Future<Uint8List?> _buildInlineSizedBytes({
-    required Uint8List srcBytes,
-    required Uint8List initialBytes,
-    required List<String> lines,
-    required Rect? activeCropRect,
-  }) async {
-    if (initialBytes.lengthInBytes <= _maxInlineImageBytes) {
-      return initialBytes;
-    }
-
-    for (final targetWidth in const [640, 420]) {
-      try {
-        final resized = _addReceiptFooter
-            ? await _watermarkService.buildReceiptImage(
-                imageBytes: srcBytes,
-                lines: lines,
-                normalizedCropRect: activeCropRect,
-                maxWidth: targetWidth,
-              )
-            : await _watermarkService.cropImage(
-                imageBytes: srcBytes,
-                normalizedRect:
-                    activeCropRect ?? const Rect.fromLTWH(0, 0, 1, 1),
-                maxWidth: targetWidth,
-              );
-        if (resized.lengthInBytes <= _maxInlineImageBytes) {
-          return resized;
-        }
-      } catch (e) {
-        debugPrint('Inline downscale ($targetWidth) failed: $e');
-      }
-    }
-    return null;
-  }
-
   Future<void> _saveAllSelected() async {
     final selectedItems = _items.where((e) => e.selected).toList();
     if (selectedItems.isEmpty) {
@@ -1197,7 +1159,6 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
           }
         }
 
-        String? imageBase64;
         String? driveUrl;
         String? driveWarning;
 
@@ -1256,16 +1217,6 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
                   _gdriveService.lastError ?? 'Google Drive への保存に失敗しました';
             }
           }
-
-          final inlineBytes = await _buildInlineSizedBytes(
-            srcBytes: src.bytes,
-            initialBytes: finalBytes,
-            lines: footerLines,
-            activeCropRect: activeCropRect,
-          );
-          if (inlineBytes != null) {
-            imageBase64 = base64Encode(inlineBytes);
-          }
         }
 
         final invoice = model.InvoiceCapsule(
@@ -1296,7 +1247,6 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
           invoice: invoice,
           order: order,
           parentOrderId: parentId,
-          invoiceImageBase64: imageBase64,
           imageUrl: driveUrl,
           memo: memo,
           invoiceCategory: 'related',
