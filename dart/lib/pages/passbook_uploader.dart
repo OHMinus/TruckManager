@@ -202,6 +202,23 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
         .toList()
       ..sort((a, b) => b.confidenceScore.compareTo(a.confidenceScore));
 
+    // キャッシュから絞った候補 ID のみリアルタイム読み取りして最新状態を確認
+    final candidateIds = sorted.map((s) => s.orderId).toSet();
+    final realtimeMap = <String, OrderRecord>{};
+    if (candidateIds.isNotEmpty) {
+      final latestRecords =
+          await _firestoreService.refreshOrdersByIds(candidateIds);
+      if (!mounted) return;
+      for (final rec in latestRecords) {
+        realtimeMap[rec.id] = rec;
+      }
+      if (realtimeMap.isNotEmpty) {
+        _allOrders = _allOrders
+            .map((o) => realtimeMap[o.id] ?? o)
+            .toList();
+      }
+    }
+
     final usedEntries = <int>{};
     final usedOrders = <String>{};
 
@@ -220,6 +237,10 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
         if (row.skipAsDuplicate) continue;
         if (usedEntries.contains(s.entryIndex) ||
             usedOrders.contains(s.orderId)) {
+          continue;
+        }
+        final latest = realtimeMap[s.orderId];
+        if (latest != null && latest.capsule.state != model.State.unpaid) {
           continue;
         }
         // AI 自動照合は 1対1 のみ
@@ -495,6 +516,22 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
         );
       }
 
+      // 選択された関連付け候補 ID のみリアルタイム読み取りで最新化する
+      final selectedIds = _rows
+          .where((r) => !r.skipAsDuplicate)
+          .expand((r) => r.selectedOrderIds)
+          .toSet();
+      final latestSelectedMap = <String, OrderRecord>{};
+      if (selectedIds.isNotEmpty) {
+        final latestRecords =
+            await _firestoreService.refreshOrdersByIds(selectedIds);
+        for (final rec in latestRecords) {
+          latestSelectedMap[rec.id] = rec;
+        }
+      }
+
+      final allOrdersById = {for (final o in _allOrders) o.id: o};
+
       for (final row in _rows) {
         if (row.skipAsDuplicate) {
           skippedCount++;
@@ -503,8 +540,9 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
 
         final targetOrderIds = row.selectedOrderIds;
         if (targetOrderIds.isNotEmpty) {
-          final orderMatches = _allOrders
-              .where((o) => targetOrderIds.contains(o.id))
+          final orderMatches = targetOrderIds
+              .map((id) => latestSelectedMap[id] ?? allOrdersById[id])
+              .whereType<OrderRecord>()
               .toList();
           if (orderMatches.isNotEmpty) {
             for (final order in orderMatches) {

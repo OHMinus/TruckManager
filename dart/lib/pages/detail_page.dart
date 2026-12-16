@@ -85,10 +85,23 @@ class _DetailPageState extends State<DetailPage> {
     List<DuplicateOrderCandidate> duplicateCandidates = const [];
     try {
       final allOrders = await _firestoreService.getAllOrdersForMatching();
-      duplicateCandidates = FirestoreService.findPotentialDuplicateOrders(
+      final cachedCandidates = FirestoreService.findPotentialDuplicateOrders(
         record,
         allOrders,
       );
+      if (cachedCandidates.isNotEmpty) {
+        final refreshed = await _firestoreService.refreshOrdersByIds(
+          cachedCandidates.map((c) => c.record.id),
+        );
+        final refreshedMap = {for (final r in refreshed) r.id: r};
+        final updatedOrders = allOrders
+            .map((o) => refreshedMap[o.id] ?? o)
+            .toList();
+        duplicateCandidates = FirestoreService.findPotentialDuplicateOrders(
+          record,
+          updatedOrders,
+        );
+      }
     } catch (e) {
       debugPrint('Failed to check duplicate orders: $e');
     }
