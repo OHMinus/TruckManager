@@ -151,14 +151,14 @@ class AppService {
           final amount = invoiceData['price'] as int? ?? 0;
 
           final notification = OrderCapsule(
-            state: '未振り込み', // LINEテンプレート用の状態
+            state: State.unpaid, // LINEテンプレート用の状態
             date: invoiceData['date'] as String? ?? '日付不明',
             price: currencyFormatter.format(amount),
             objectName: invoiceData['objectName'] as String? ?? '案件名不明',
             url: invoiceData['imageUrl'] as String? ?? '',
             id: invoiceData['id'] as String? ?? '',
             percentage: invoiceData['percentage'] as String? ?? '',
-            lastUpdated: '',
+            lastUpdated: DateTime.now(), // 現在の日時を設定
           );
           lineNotifications.add(notification);
         }

@@ -151,15 +151,20 @@ class App {
 
       final sentOrders = await _line.SendUnsentOrders(unsentOrders);
 
-      for (final sentOrder in sentOrders) {
-        if (sentOrder.id.isNotEmpty) {
-          final targetCol =
-              collectionByOrderId[sentOrder.id] ?? ordersCollectionId;
-          await _firestore.saveDocument(
-            collectionId: targetCol,
-            docId: sentOrder.id,
-            data: {'isLineSent': true},
-          );
+      if (await AssetLoader.isDebug()) {
+        print('Sent orders: ${sentOrders.map((o) => o.id).toList()}');
+      }else {
+      
+        for (final sentOrder in sentOrders) {
+          if (sentOrder.id.isNotEmpty) {
+            final targetCol =
+                collectionByOrderId[sentOrder.id] ?? ordersCollectionId;
+            await _firestore.saveDocument(
+              collectionId: targetCol,
+              docId: sentOrder.id,
+              data: {'isLineSent': true},
+            );
+          }
         }
       }
     } catch (e, stackTrace) {
@@ -172,8 +177,8 @@ class App {
 
 Future<void> main() async {
   final app = await App.create();
-  await app.runInvoiceSyncWorkflow();
-  await app.runRentACarWorkflow();
-  await app.runPaymentSyncWorkflow();
+  //await app.runInvoiceSyncWorkflow();
+  //await app.runRentACarWorkflow();
+  //await app.runPaymentSyncWorkflow();
   await app.sendUnsentOrders();
 }
