@@ -922,7 +922,7 @@ class FirestoreService {
     }
 
     await batch.commit();
-    invalidateOrdersCache([docId, previousParentId, effectiveParentId]);
+    invalidateOrdersCache([docId, trimmedPrevParent, effectiveParentId]);
     await _recordOrderHistory(
       docId,
       data,
@@ -991,7 +991,7 @@ class FirestoreService {
     }
 
     await batch.commit();
-    invalidateOrdersCache([invoiceId, prevParentId, trimmedNew]);
+    invalidateOrdersCache([invoiceId, trimmedPrev, trimmedNew]);
     await _recordOrderHistory(
       invoiceId,
       {
@@ -1578,7 +1578,7 @@ class FirestoreService {
       'receiptImageBase64': FieldValue.delete(),
       'lastUpdated': nowIso,
     });
-    invalidateOrdersCache([sourceOrderId, targetOrderId]);
+    invalidateOrdersCache([sourceId, targetId]);
   }
 
   /// トラック予約または請求書カプセルを削除し、相互参照もクリーンアップする
