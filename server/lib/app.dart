@@ -177,8 +177,8 @@ class App {
 
 Future<void> main() async {
   final app = await App.create();
-  //await app.runInvoiceSyncWorkflow();
-  //await app.runRentACarWorkflow();
-  //await app.runPaymentSyncWorkflow();
+  await app.runInvoiceSyncWorkflow();
+  await app.runRentACarWorkflow();
+  await app.runPaymentSyncWorkflow();
   await app.sendUnsentOrders();
 }

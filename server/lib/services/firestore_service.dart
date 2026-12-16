@@ -81,7 +81,9 @@ Future<void> saveDocument({
     }
 
     // 2. 更新履歴の作成
-    final historyData = Map<String, dynamic>.from(filteredData);
+    final historyData = Map<String, dynamic>.from(filteredData)
+      ..remove('invoiceImageBase64')
+      ..remove('receiptImageBase64');
     historyData['updatedAt'] = DateTime.now().toUtc().toIso8601String();
     if (deleteSet.isNotEmpty) {
       historyData['deletedFields'] = deleteSet.toList();

@@ -2832,8 +2832,6 @@ class DrivePdfReconnectWorkflow {
           truckDoc['receiptDate']?.toString().trim() ?? '';
       final embeddedReceiptIssuer =
           truckDoc['receiptIssuer']?.toString().trim() ?? '';
-      final embeddedReceiptBase64 =
-          truckDoc['receiptImageBase64']?.toString().trim() ?? '';
 
       final embeddedDriveIds = <String>{
         ...extractDriveFileIdsFromValue(embeddedPdfUrl),
@@ -2913,10 +2911,6 @@ class DrivePdfReconnectWorkflow {
               (existingTargetInv['receiptIssuer']?.toString().trim() ?? '')
                   .isEmpty)
             'receiptIssuer': embeddedReceiptIssuer,
-          if (embeddedReceiptBase64.isNotEmpty &&
-              (existingTargetInv['receiptImageBase64']?.toString().trim() ?? '')
-                  .isEmpty)
-            'receiptImageBase64': embeddedReceiptBase64,
           if (resolvedAmount > 0 && existingInvPrice <= 0) ...{
             'price': resolvedAmount.toString(),
             'totalAmount': resolvedAmount,
@@ -3018,8 +3012,6 @@ class DrivePdfReconnectWorkflow {
             'receiptAmount': resolvedAmount,
           if (embeddedReceiptIssuer.isNotEmpty)
             'receiptIssuer': embeddedReceiptIssuer,
-          if (embeddedReceiptBase64.isNotEmpty)
-            'receiptImageBase64': embeddedReceiptBase64,
           'migratedFromOrderId': truckId,
           'createdAt':
               truckDoc['createdAt']?.toString() ?? nowIso,

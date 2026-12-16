@@ -34,8 +34,6 @@ class InvoiceUploaderPage extends StatefulWidget {
 }
 
 class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
-  static const int _maxInlineImageBytes = 350 * 1024;
-
   final _formKey = GlobalKey<FormState>();
   final ImagePicker _picker = ImagePicker();
   final AiService _aiService = AiService();
@@ -352,10 +350,8 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
         }
       }
 
-      String? imageBase64;
       String? driveUrl;
       String? driveWarning;
-      bool imageSkippedForSize = false;
 
       if (_imageBytes != null) {
         final reserver = _reserverController.text.trim();
@@ -393,16 +389,9 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
         if (driveUrl == null) {
           driveWarning = _gdriveService.lastError ?? 'Google Drive への保存に失敗しました';
         }
-
-        if (processedBytes.lengthInBytes <= _maxInlineImageBytes) {
-          imageBase64 = base64Encode(processedBytes);
-        } else {
-          imageSkippedForSize = true;
-        }
       }
 
       final effectiveDriveUrl = driveUrl ?? _existingImageUrl;
-      final effectiveBase64 = imageBase64 ?? _existingImageBase64;
 
       final invoice = model.InvoiceCapsule(
         clientName: _clientNameController.text.trim(),
@@ -433,7 +422,6 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
         order: order,
         parentOrderId: parentId,
         previousParentOrderId: _previousParentOrderId,
-        invoiceImageBase64: effectiveBase64,
         imageUrl: effectiveDriveUrl,
         invoiceCategory: _invoiceCategory,
       );
@@ -443,11 +431,9 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
 
       final String statusMsg;
       if (driveUrl != null) {
-        statusMsg = 'ウォーターマーク付き画像を Google Drive と Firestore に保存しました。';
+        statusMsg = 'ウォーターマーク付き画像を Google Drive に保存しました。';
       } else if (driveWarning != null) {
         statusMsg = 'Firestore に保存しました（Google Drive 保存失敗: $driveWarning）';
-      } else if (imageSkippedForSize) {
-        statusMsg = '$kindLabelを保存しました（画像サイズが大きいためインライン画像は省略されました）';
       } else {
         statusMsg = _editingOrderId != null
             ? '$kindLabelカプセルを更新しました。'
