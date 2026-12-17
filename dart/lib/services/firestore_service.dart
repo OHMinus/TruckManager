@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared/capsules.dart';
 import 'package:firebase_core/firebase_core.dart';
+
+import 'local_cache_storage.dart';
 
 class OrderRecord {
   final String id;
@@ -100,6 +103,22 @@ class FirestoreService {
   static const Duration _maxDynamicTtl = Duration(days: 7);
   static const Duration _fallbackTtl = Duration(minutes: 5);
 
+  static const int _localStorageCacheVersion = 1;
+  static const String _ordersStorageKey = 'tm_cache_v1_orders';
+  static const String _invoicesStorageKey = 'tm_cache_v1_invoices';
+  static const String _paymentMatchedStorageKey = 'tm_cache_v1_payment_matched';
+  static const String _paymentUnmatchedStorageKey =
+      'tm_cache_v1_payment_unmatched';
+  static const Set<String> _excludedStorageFields = {
+    'invoiceImageBase64',
+    'receiptImageBase64',
+  };
+
+  static bool _ordersHydrated = false;
+  static bool _invoicesHydrated = false;
+  static bool _paymentMatchedHydrated = false;
+  static bool _paymentUnmatchedHydrated = false;
+
   static final Map<String, OrderRecord> _ordersCache = {};
   static final Map<String, OrderRecord> _invoicesCache = {};
   static DateTime? _ordersCacheFetchedAt;
@@ -175,7 +194,304 @@ class FirestoreService {
     return now.difference(fetchedAt) < ttl;
   }
 
+  static dynamic _sanitizeForLocalStorage(dynamic value) {
+    if (value == null || value is num || value is bool || value is String) {
+      return value;
+    }
+    if (value is Timestamp) {
+      return value.toDate().toIso8601String();
+    }
+    if (value is DateTime) {
+      return value.toIso8601String();
+    }
+    if (value is List) {
+      return value.map(_sanitizeForLocalStorage).toList();
+    }
+    if (value is Map) {
+      final result = <String, dynamic>{};
+      value.forEach((k, v) {
+        final key = k.toString();
+        if (_excludedStorageFields.contains(key)) return;
+        result[key] = _sanitizeForLocalStorage(v);
+      });
+      return result;
+    }
+    return value.toString();
+  }
+
+  static void _persistCollectionCache(String collection) {
+    if (!LocalCacheStorage.isSupported) return;
+    final isInvoices = collection == invoicesCollection;
+    final key = isInvoices ? _invoicesStorageKey : _ordersStorageKey;
+    final map = isInvoices ? _invoicesCache : _ordersCache;
+    final fetchedAt =
+        isInvoices ? _invoicesCacheFetchedAt : _ordersCacheFetchedAt;
+    final latestUpdatedAt =
+        isInvoices ? _invoicesLatestUpdatedAt : _ordersLatestUpdatedAt;
+
+    if (fetchedAt == null) {
+      LocalCacheStorage.removeItem(key);
+      return;
+    }
+
+    try {
+      final payload = <String, dynamic>{
+        'v': _localStorageCacheVersion,
+        'fetchedAt': fetchedAt.toIso8601String(),
+        'latestUpdatedAt': latestUpdatedAt?.toIso8601String(),
+        'items': map.values
+            .map((r) => {
+                  'id': r.id,
+                  'raw': _sanitizeForLocalStorage(r.raw),
+                })
+            .toList(),
+      };
+      LocalCacheStorage.setItem(key, jsonEncode(payload));
+    } catch (_) {
+      // 容量超過やシリアライズ失敗時はインメモリキャッシュのみで継続する
+    }
+  }
+
+  static void _hydrateCollectionCache(String collection) {
+    final isInvoices = collection == invoicesCollection;
+    if (isInvoices ? _invoicesHydrated : _ordersHydrated) return;
+    if (isInvoices) {
+      _invoicesHydrated = true;
+    } else {
+      _ordersHydrated = true;
+    }
+    if (!LocalCacheStorage.isSupported) return;
+
+    final key = isInvoices ? _invoicesStorageKey : _ordersStorageKey;
+    final rawJson = LocalCacheStorage.getItem(key);
+    if (rawJson == null || rawJson.isEmpty) return;
+
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic> ||
+          decoded['v'] != _localStorageCacheVersion) {
+        LocalCacheStorage.removeItem(key);
+        return;
+      }
+      final fetchedAt =
+          DateTime.tryParse(decoded['fetchedAt']?.toString() ?? '');
+      final latestUpdatedAt =
+          DateTime.tryParse(decoded['latestUpdatedAt']?.toString() ?? '');
+      final items = decoded['items'];
+      if (fetchedAt == null || items is! List) {
+        LocalCacheStorage.removeItem(key);
+        return;
+      }
+
+      final targetMap = isInvoices ? _invoicesCache : _ordersCache;
+      if (targetMap.isNotEmpty) return;
+
+      DateTime? maxUpdated = latestUpdatedAt;
+      for (final entry in items) {
+        if (entry is! Map) continue;
+        final id = entry['id']?.toString() ?? '';
+        final rawData = entry['raw'];
+        if (id.isEmpty || rawData is! Map) continue;
+        final record = _buildOrderRecord(
+          id,
+          Map<String, dynamic>.from(rawData),
+          collection,
+        );
+        targetMap[id] = record;
+        _singleOrderCache[id] = (record: record, fetchedAt: fetchedAt);
+        maxUpdated = _maxDateTime(
+          maxUpdated,
+          _extractRecordUpdatedAt(record.raw),
+        );
+      }
+
+      if (isInvoices) {
+        _invoicesCacheFetchedAt = fetchedAt;
+        _invoicesLatestUpdatedAt = maxUpdated;
+      } else {
+        _ordersCacheFetchedAt = fetchedAt;
+        _ordersLatestUpdatedAt = maxUpdated;
+      }
+    } catch (_) {
+      LocalCacheStorage.removeItem(key);
+    }
+  }
+
+  static void _persistPaymentCache({required bool matched}) {
+    if (!LocalCacheStorage.isSupported) return;
+    final key = matched ? _paymentMatchedStorageKey : _paymentUnmatchedStorageKey;
+    final list = matched ? _paymentMatchedCache : _paymentUnmatchedCache;
+    final fetchedAt =
+        matched ? _paymentMatchedFetchedAt : _paymentUnmatchedFetchedAt;
+    final latestUpdatedAt = matched
+        ? _paymentMatchedLatestUpdatedAt
+        : _paymentUnmatchedLatestUpdatedAt;
+
+    if (list == null || fetchedAt == null) {
+      LocalCacheStorage.removeItem(key);
+      return;
+    }
+
+    try {
+      final payload = <String, dynamic>{
+        'v': _localStorageCacheVersion,
+        'fetchedAt': fetchedAt.toIso8601String(),
+        'latestUpdatedAt': latestUpdatedAt?.toIso8601String(),
+        'items': list.map(_sanitizeForLocalStorage).toList(),
+      };
+      LocalCacheStorage.setItem(key, jsonEncode(payload));
+    } catch (_) {
+      // 容量超過時はインメモリキャッシュのみで継続する
+    }
+  }
+
+  static void _hydratePaymentCache({required bool matched}) {
+    if (matched ? _paymentMatchedHydrated : _paymentUnmatchedHydrated) return;
+    if (matched) {
+      _paymentMatchedHydrated = true;
+    } else {
+      _paymentUnmatchedHydrated = true;
+    }
+    if (!LocalCacheStorage.isSupported) return;
+
+    final key = matched ? _paymentMatchedStorageKey : _paymentUnmatchedStorageKey;
+    final rawJson = LocalCacheStorage.getItem(key);
+    if (rawJson == null || rawJson.isEmpty) return;
+
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic> ||
+          decoded['v'] != _localStorageCacheVersion) {
+        LocalCacheStorage.removeItem(key);
+        return;
+      }
+      final fetchedAt =
+          DateTime.tryParse(decoded['fetchedAt']?.toString() ?? '');
+      final latestUpdatedAt =
+          DateTime.tryParse(decoded['latestUpdatedAt']?.toString() ?? '');
+      final items = decoded['items'];
+      if (fetchedAt == null || items is! List) {
+        LocalCacheStorage.removeItem(key);
+        return;
+      }
+
+      if ((matched ? _paymentMatchedCache : _paymentUnmatchedCache) != null) {
+        return;
+      }
+
+      final list = <Map<String, dynamic>>[];
+      DateTime? maxUpdated = latestUpdatedAt;
+      for (final item in items) {
+        if (item is! Map) continue;
+        final map = Map<String, dynamic>.from(item);
+        list.add(map);
+        maxUpdated = _maxDateTime(maxUpdated, _extractRecordUpdatedAt(map));
+      }
+
+      if (matched) {
+        _paymentMatchedCache = list;
+        _paymentMatchedFetchedAt = fetchedAt;
+        _paymentMatchedLatestUpdatedAt = maxUpdated;
+      } else {
+        _paymentUnmatchedCache = list;
+        _paymentUnmatchedFetchedAt = fetchedAt;
+        _paymentUnmatchedLatestUpdatedAt = maxUpdated;
+      }
+    } catch (_) {
+      LocalCacheStorage.removeItem(key);
+    }
+  }
+
+  /// localStorage から全キャッシュをインメモリへ復元する
+  static void hydrateAllCachesFromLocalStorage() {
+    _hydrateCollectionCache(ordersCollection);
+    _hydrateCollectionCache(invoicesCollection);
+    _hydratePaymentCache(matched: true);
+    _hydratePaymentCache(matched: false);
+  }
+
+  /// テスト用：インメモリ状態のみ破棄して「ブラウザリロード直後」を再現する
+  static void resetInMemoryCacheForTest() {
+    _ordersCache.clear();
+    _invoicesCache.clear();
+    _ordersCacheFetchedAt = null;
+    _invoicesCacheFetchedAt = null;
+    _ordersLatestUpdatedAt = null;
+    _invoicesLatestUpdatedAt = null;
+    _singleOrderCache.clear();
+    _paymentMatchedCache = null;
+    _paymentMatchedFetchedAt = null;
+    _paymentMatchedLatestUpdatedAt = null;
+    _paymentUnmatchedCache = null;
+    _paymentUnmatchedFetchedAt = null;
+    _paymentUnmatchedLatestUpdatedAt = null;
+    _ordersHydrated = false;
+    _invoicesHydrated = false;
+    _paymentMatchedHydrated = false;
+    _paymentUnmatchedHydrated = false;
+  }
+
+  /// テスト用：コレクションキャッシュへ直接投入し localStorage へ永続化する
+  static void seedCollectionCacheForTest(
+    String collection,
+    List<OrderRecord> records, {
+    DateTime? fetchedAt,
+  }) {
+    final isInvoices = collection == invoicesCollection;
+    final targetMap = isInvoices ? _invoicesCache : _ordersCache;
+    targetMap.clear();
+    final now = fetchedAt ?? DateTime.now();
+    DateTime? maxUpdated;
+    for (final record in records) {
+      targetMap[record.id] = record;
+      _singleOrderCache[record.id] = (record: record, fetchedAt: now);
+      maxUpdated = _maxDateTime(
+        maxUpdated,
+        _extractRecordUpdatedAt(record.raw),
+      );
+    }
+    if (isInvoices) {
+      _invoicesCacheFetchedAt = now;
+      _invoicesLatestUpdatedAt = maxUpdated;
+      _invoicesHydrated = true;
+    } else {
+      _ordersCacheFetchedAt = now;
+      _ordersLatestUpdatedAt = maxUpdated;
+      _ordersHydrated = true;
+    }
+    _persistCollectionCache(collection);
+  }
+
+  /// テスト用：入金キャッシュへ直接投入し localStorage へ永続化する
+  static void seedPaymentCacheForTest({
+    required bool matched,
+    required List<Map<String, dynamic>> records,
+    DateTime? fetchedAt,
+  }) {
+    final now = fetchedAt ?? DateTime.now();
+    DateTime? maxUpdated;
+    for (final r in records) {
+      maxUpdated = _maxDateTime(maxUpdated, _extractRecordUpdatedAt(r));
+    }
+    if (matched) {
+      _paymentMatchedCache = List<Map<String, dynamic>>.from(records);
+      _paymentMatchedFetchedAt = now;
+      _paymentMatchedLatestUpdatedAt = maxUpdated;
+      _paymentMatchedHydrated = true;
+    } else {
+      _paymentUnmatchedCache = List<Map<String, dynamic>>.from(records);
+      _paymentUnmatchedFetchedAt = now;
+      _paymentUnmatchedLatestUpdatedAt = maxUpdated;
+      _paymentUnmatchedHydrated = true;
+    }
+    _persistPaymentCache(matched: matched);
+  }
+
   static void invalidateOrdersCache([Iterable<String>? ids]) {
+    LocalCacheStorage.removeItem(_ordersStorageKey);
+    LocalCacheStorage.removeItem(_invoicesStorageKey);
+    _ordersHydrated = true;
+    _invoicesHydrated = true;
     if (ids == null) {
       _ordersCache.clear();
       _invoicesCache.clear();
@@ -198,6 +514,10 @@ class FirestoreService {
   }
 
   static void invalidatePaymentCache() {
+    LocalCacheStorage.removeItem(_paymentMatchedStorageKey);
+    LocalCacheStorage.removeItem(_paymentUnmatchedStorageKey);
+    _paymentMatchedHydrated = true;
+    _paymentUnmatchedHydrated = true;
     _paymentMatchedCache = null;
     _paymentMatchedFetchedAt = null;
     _paymentMatchedLatestUpdatedAt = null;
@@ -212,8 +532,18 @@ class FirestoreService {
   }
 
   static Map<String, dynamic> getCacheStats() {
+    hydrateAllCachesFromLocalStorage();
     final now = DateTime.now();
     return {
+      'localStorageSupported': LocalCacheStorage.isSupported,
+      'ordersStorageBytes':
+          LocalCacheStorage.getItem(_ordersStorageKey)?.length ?? 0,
+      'invoicesStorageBytes':
+          LocalCacheStorage.getItem(_invoicesStorageKey)?.length ?? 0,
+      'paymentMatchedStorageBytes':
+          LocalCacheStorage.getItem(_paymentMatchedStorageKey)?.length ?? 0,
+      'paymentUnmatchedStorageBytes':
+          LocalCacheStorage.getItem(_paymentUnmatchedStorageKey)?.length ?? 0,
       'ordersCount': _ordersCache.length,
       'ordersFetchedAt': _ordersCacheFetchedAt?.toIso8601String(),
       'ordersLatestUpdatedAt': _ordersLatestUpdatedAt?.toIso8601String(),
@@ -289,7 +619,7 @@ class FirestoreService {
     return _firestore.collection(collection).doc(id).get();
   }
 
-  OrderRecord _buildOrderRecord(
+  static OrderRecord _buildOrderRecord(
     String id,
     Map<String, dynamic> rawData,
     String collection,
@@ -310,6 +640,9 @@ class FirestoreService {
     String collection, {
     bool forceRefresh = false,
   }) async {
+    if (!forceRefresh) {
+      _hydrateCollectionCache(collection);
+    }
     final isInvoices = collection == invoicesCollection;
     final fetchedAt = isInvoices ? _invoicesCacheFetchedAt : _ordersCacheFetchedAt;
     final latestUpdated =
@@ -348,10 +681,13 @@ class FirestoreService {
       if (isInvoices) {
         _invoicesCacheFetchedAt = now;
         _invoicesLatestUpdatedAt = maxUpdated;
+        _invoicesHydrated = true;
       } else {
         _ordersCacheFetchedAt = now;
         _ordersLatestUpdatedAt = maxUpdated;
+        _ordersHydrated = true;
       }
+      _persistCollectionCache(collection);
     }();
 
     if (isInvoices) {
@@ -451,7 +787,7 @@ class FirestoreService {
     return list;
   }
 
-  Map<String, dynamic> _normalizeDocData(
+  static Map<String, dynamic> _normalizeDocData(
       String docId, Map<String, dynamic> raw) {
     final data = Map<String, dynamic>.from(raw);
     if (!data.containsKey('id') || (data['id']?.toString().isEmpty ?? true)) {
@@ -518,6 +854,15 @@ class FirestoreService {
 
     controller = StreamController<List<OrderRecord>>(
       onListen: () {
+        // localStorage にキャッシュがあれば初期表示用に即時 emit する
+        _hydrateCollectionCache(ordersCollection);
+        _hydrateCollectionCache(invoicesCollection);
+        if (_ordersCache.isNotEmpty || _invoicesCache.isNotEmpty) {
+          ordersById.addAll(_ordersCache);
+          invoicesById.addAll(_invoicesCache);
+          emitCombined();
+        }
+
         ordersSub = _firestore.collection(ordersCollection).snapshots().listen(
           (snapshot) {
             ordersById.clear();
@@ -537,6 +882,8 @@ class FirestoreService {
             }
             _ordersCacheFetchedAt = now;
             _ordersLatestUpdatedAt = maxUpdated;
+            _ordersHydrated = true;
+            _persistCollectionCache(ordersCollection);
             emitCombined();
           },
           onError: (Object error, StackTrace st) {
@@ -566,6 +913,8 @@ class FirestoreService {
             }
             _invoicesCacheFetchedAt = now;
             _invoicesLatestUpdatedAt = maxUpdated;
+            _invoicesHydrated = true;
+            _persistCollectionCache(invoicesCollection);
             emitCombined();
           },
           onError: (Object error) {
@@ -585,6 +934,8 @@ class FirestoreService {
   Future<({String collection, Map<String, dynamic> data})?>
       _getDocumentWithCollection(String id, {bool forceRefresh = false}) async {
     if (!forceRefresh) {
+      _hydrateCollectionCache(invoicesCollection);
+      _hydrateCollectionCache(ordersCollection);
       if (_isCacheValid(_invoicesCacheFetchedAt, _invoicesLatestUpdatedAt)) {
         final cached = _invoicesCache[id];
         if (cached != null) {
@@ -1150,6 +1501,11 @@ class FirestoreService {
     bool forceRefresh = false,
   }) async {
     final Map<String, OrderRecord> byId = {};
+
+    if (!forceRefresh) {
+      _hydrateCollectionCache(ordersCollection);
+      _hydrateCollectionCache(invoicesCollection);
+    }
 
     if (!forceRefresh &&
         _isCacheValid(_ordersCacheFetchedAt, _ordersLatestUpdatedAt) &&
@@ -2015,6 +2371,9 @@ class FirestoreService {
     bool forceRefresh = false,
   }) async {
     try {
+      if (!forceRefresh) {
+        _hydratePaymentCache(matched: true);
+      }
       if (!forceRefresh &&
           _paymentMatchedCache != null &&
           _isCacheValid(
@@ -2053,6 +2412,8 @@ class FirestoreService {
         _paymentMatchedCache = list;
         _paymentMatchedFetchedAt = DateTime.now();
         _paymentMatchedLatestUpdatedAt = maxUpdated;
+        _paymentMatchedHydrated = true;
+        _persistPaymentCache(matched: true);
       }();
 
       _paymentMatchedFetchFuture = future;
@@ -2073,6 +2434,9 @@ class FirestoreService {
     bool forceRefresh = false,
   }) async {
     try {
+      if (!forceRefresh) {
+        _hydratePaymentCache(matched: false);
+      }
       if (!forceRefresh &&
           _paymentUnmatchedCache != null &&
           _isCacheValid(
@@ -2111,6 +2475,8 @@ class FirestoreService {
         _paymentUnmatchedCache = list;
         _paymentUnmatchedFetchedAt = DateTime.now();
         _paymentUnmatchedLatestUpdatedAt = maxUpdated;
+        _paymentUnmatchedHydrated = true;
+        _persistPaymentCache(matched: false);
       }();
 
       _paymentUnmatchedFetchFuture = future;
