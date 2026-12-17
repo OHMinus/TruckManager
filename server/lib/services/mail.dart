@@ -6,12 +6,43 @@ import 'package:http/http.dart' as http;
 
 /// Gmail API との通信を抽象化するインターフェース
 abstract class GmailService {
+  /// Gmail API クライアントを初期化する。
   Future<void> initialize();
+
+  /// 検索クエリに一致するメッセージ一覧を取得する。
+  ///
+  /// - [query]: Gmail 検索クエリ文字列。
+  /// 戻り値: 一致した [gmail.Message] のリスト。
   Future<List<gmail.Message>> fetchMessageList(String query);
+
+  /// 指定されたメッセージ ID の詳細情報を取得する。
+  ///
+  /// - [id]: 取得対象の Gmail メッセージ ID。
+  /// 戻り値: メッセージ詳細を含む [gmail.Message]。
   Future<gmail.Message> getMessageDetails(String id);
+
+  /// 指定メッセージの添付ファイルデータをバイト列として取得する。
+  ///
+  /// - [messageId]: 対象のメッセージ ID。
+  /// - [attachmentId]: 添付ファイルの ID。
+  /// 戻り値: デコード済みの添付ファイルバイト列。
   Future<List<int>> fetchAttachment(String messageId, String attachmentId);
+
+  /// 指定されたメッセージを既読（`UNREAD` ラベル除去）に更新する。
+  ///
+  /// - [id]: 既読にする Gmail メッセージ ID。
   Future<void> markAsRead(String id);
+
+  /// 指定されたメッセージの元の送信元メールアドレスを推定して取得する。
+  ///
+  /// - [id]: 対象の Gmail メッセージ ID。
+  /// 戻り値: 抽出されたメールアドレス。見つからない場合は `null`。
   Future<String?> GetOriginalSender(String id);
+
+  /// メッセージ本体からプレーンテキスト本文を抽出して返す。
+  ///
+  /// - [message]: 本文抽出対象の [gmail.Message]。
+  /// 戻り値: 抽出された本文テキスト。本文が存在しない場合は `null`。
   String? getPlainTextBody(gmail.Message message);
 }
 
@@ -20,6 +51,7 @@ abstract class GmailService {
 class GmailServiceImpl implements GmailService {
   gmail.GmailApi? _api;
 
+  /// アセット設定から OAuth 認証情報を読み込み、Gmail API クライアントを初期化する。
   @override
   Future<void> initialize() async {
     final String clientId = await AssetLoader.readAsset("OAUTH_ID");
@@ -33,6 +65,12 @@ class GmailServiceImpl implements GmailService {
     );
   }
 
+  /// 指定された OAuth 認証情報を用いて自動リフレッシュ対応の Gmail API クライアントを初期化する。
+  ///
+  /// - [clientId]: OAuth クライアント ID。
+  /// - [clientSecret]: OAuth クライアントシークレット。
+  /// - [refreshToken]: OAuth リフレッシュトークン。
+  /// 戻り値: 生成された認証クライアントの実行時型名文字列。
   Future<String> init({
     required String clientId,
     required String clientSecret,
@@ -59,6 +97,11 @@ class GmailServiceImpl implements GmailService {
     return authClient.runtimeType.toString();
   }
 
+  /// Gmail 検索クエリに一致するメッセージ一覧をページネーションで全件取得する。
+  ///
+  /// - [query]: Gmail 検索クエリ文字列。
+  /// 戻り値: 取得した [gmail.Message] のリスト。
+  /// 例外: [initialize] または [init] が未実行の場合に [StateError] をスローする。
   @override
   Future<List<gmail.Message>> fetchMessageList(String query) async {
     if (_api == null) throw StateError("GmailApi is not initialized");
@@ -79,12 +122,23 @@ class GmailServiceImpl implements GmailService {
     return messages;
   }
 
+  /// 指定されたメッセージ ID の詳細情報を Gmail API から取得する。
+  ///
+  /// - [id]: 取得対象の Gmail メッセージ ID。
+  /// 戻り値: メッセージ詳細を含む [gmail.Message]。
+  /// 例外: Gmail API が未初期化の場合に [StateError] をスローする。
   @override
   Future<gmail.Message> getMessageDetails(String id) async {
     if (_api == null) throw StateError("GmailApi is not initialized");
     return await _api!.users.messages.get('me', id);
   }
 
+  /// 指定メッセージの添付ファイルを取得し、Base64URL デコードしたバイト列を返す。
+  ///
+  /// - [messageId]: 対象の Gmail メッセージ ID。
+  /// - [attachmentId]: 取得対象の添付ファイル ID。
+  /// 戻り値: デコード済みの添付ファイルバイト列。
+  /// 例外: Gmail API が未初期化の場合に [StateError]、添付データが空の場合に [Exception] をスローする。
   @override
   Future<List<int>> fetchAttachment(
       String messageId, String attachmentId) async {
@@ -97,6 +151,10 @@ class GmailServiceImpl implements GmailService {
     return base64Url.decode(attachment.data!);
   }
 
+  /// 指定メッセージから `UNREAD` ラベルを除去して既読状態にする。
+  ///
+  /// - [id]: 既読にする Gmail メッセージ ID。
+  /// 例外: Gmail API が未初期化の場合に [StateError] をスローする。
   @override
   Future<void> markAsRead(String id) async {
     if (_api == null) throw StateError("GmailApi is not initialized");
@@ -104,7 +162,11 @@ class GmailServiceImpl implements GmailService {
     await _api!.users.messages.modify(request, 'me', id);
   }
 
-  /// メッセージのヘッダーから指定した名前の値を抽出する
+  /// メッセージのヘッダー一覧から指定したヘッダー名（大文字小文字区別なし）の値を抽出する。
+  ///
+  /// - [message]: 対象の [gmail.Message]。
+  /// - [name]: 検索するヘッダー名。
+  /// 戻り値: 該当ヘッダーの値。存在しない場合は `null`。
   String? GetHeader(gmail.Message message, String name) {
     // 引用元：https://pub.dev/documentation/googleapis/latest/gmail/v1/MessagePart-class.html (公式)
     final headers = message.payload?.headers;
@@ -117,7 +179,10 @@ class GmailServiceImpl implements GmailService {
     return header.value;
   }
 
-  /// 転送元（Original Sender）を推定するメソッド
+  /// メッセージの転送ヘッダーや `From` ヘッダーから送信元メールアドレスを推定して抽出する。
+  ///
+  /// - [id]: 対象の Gmail メッセージ ID。
+  /// 戻り値: 抽出されたメールアドレス。検出できない場合は `null`。
   @override
   Future<String?> GetOriginalSender(String id) async {
     final message = await getMessageDetails(id);
@@ -145,6 +210,11 @@ class GmailServiceImpl implements GmailService {
     return null;
   }
 
+  /// メッセージペイロードからプレーンテキスト本文を抽出して返す。
+  ///
+  /// `text/plain` が存在しない場合は `text/html` から HTML タグを除去したテキストを返す。
+  /// - [message]: 本文を抽出する [gmail.Message]。
+  /// 戻り値: 抽出された本文テキスト。取得できない場合は `null`。
   @override
   String? getPlainTextBody(gmail.Message message) {
     final payload = message.payload;
@@ -167,6 +237,11 @@ class GmailServiceImpl implements GmailService {
     return null;
   }
 
+  /// マルチパート構成の [gmail.MessagePart] を再帰的に走査し、テキスト本文と HTML 本文を各バッファへ収集する。
+  ///
+  /// - [part]: 走査対象のメッセージパート。
+  /// - [plainBuffer]: `text/plain` 本文を追記するバッファ。
+  /// - [htmlBuffer]: `text/html` 本文を追記するバッファ。
   void _collectBodyParts(
     gmail.MessagePart part,
     StringBuffer plainBuffer,

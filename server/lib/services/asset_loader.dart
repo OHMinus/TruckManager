@@ -8,7 +8,11 @@ class AssetLoader {
   /// テスト時に isDebug() の戻り値を固定するためのオーバーライド
   static bool? testDebugOverride;
 
-  /// テスト環境で実行されているかをチェックする
+  /// テスト環境またはデバッグ環境で実行されているかを判定する。
+  ///
+  /// [testDebugOverride] が設定されている場合はその値を優先し、
+  /// それ以外は環境変数 `IS_TEST_ENVIRONMENT` または `.env` ファイルの存在で判定する。
+  /// 戻り値: デバッグ・テスト環境であれば `true`、本番環境であれば `false`。
   static Future<bool> isDebug() async {
     if (testDebugOverride != null) {
       return testDebugOverride!;
@@ -18,8 +22,13 @@ class AssetLoader {
     return envJudge || fileJudge;
   }
 
-  /// パスが ./ か / で始まる場合はファイルとして読み込み、
-  /// それ以外の場合は環境変数から取得する。
+  /// 指定されたパスまたは環境変数キーから設定値を文字列として読み込む。
+  ///
+  /// [keyOrPath] が `.` または `/` で始まる場合はファイルとして読み込み、
+  /// それ以外の場合は [testOverrides] または `.env` / 環境変数から取得する。
+  /// - [keyOrPath]: 読み込むファイルパスまたは環境変数キー名。
+  /// 戻り値: 読み込んだファイル内容または環境変数の値。
+  /// 例外: ファイルが存在しない場合、または該当の環境変数が見つからない・空の場合に [Exception] をスローする。
   static Future<String> readAsset(String keyOrPath) async {
     if (keyOrPath.startsWith('.') || keyOrPath.startsWith('/')) {
       final file = File(keyOrPath);

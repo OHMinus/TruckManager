@@ -17,6 +17,18 @@ class GDriveService {
 
   String? lastError;
 
+  /// GAS Web App 経由で画像を Google Drive へアップロードする。
+  ///
+  /// CORS プリフライトを避けるため `text/plain` で Base64 エンコード済み JSON を送信する。
+  /// 失敗時は [lastError] にエラー内容を設定する。
+  ///
+  /// - [gasUrl]: アップロード先の GAS Web App URL。
+  /// - [fileName]: 保存するファイル名。
+  /// - [bytes]: アップロードする画像のバイト列。
+  /// - [mimeType]: 画像の MIME タイプ。
+  /// - [folderId]: 保存先 Google Drive フォルダ ID（空文字の場合は GAS 側既定フォルダ）。
+  ///
+  /// 戻り値: アップロードされたファイルの閲覧 URL。失敗時は `null`。
   Future<String?> _uploadViaGas({
     required String gasUrl,
     required String fileName,
@@ -56,6 +68,11 @@ class GDriveService {
     return url;
   }
 
+  /// リフレッシュトークンを用いて Google OAuth2 のアクセストークンを取得する。
+  ///
+  /// 認証情報が未設定または取得失敗時は [lastError] を設定して `null` を返す。
+  ///
+  /// 戻り値: 取得したアクセストークン文字列。失敗時は `null`。
   Future<String?> _fetchAccessToken() async {
     if (_oauthId.isEmpty || _oauthSecret.isEmpty || _refreshToken.isEmpty) {
       lastError = 'Google Drive の認証情報（OAUTH_ID / OAUTH_SECRET / G_REFRESH_TOKEN）が未設定です。';
@@ -83,7 +100,17 @@ class GDriveService {
     return body['access_token'] as String?;
   }
 
-  /// 画像バイト列を Google Drive の共有フォルダへアップロードし、webViewLink を返す
+  /// 画像バイト列を Google Drive の共有フォルダへアップロードし、閲覧用 URL を返す。
+  ///
+  /// `GAS_DRIVE_UPLOAD_URL` が設定されている場合は GAS 経由、未設定の場合は
+  /// Google Drive REST API v3 で直接アップロードし、リンク共有権限を付与する。
+  /// 失敗時は [lastError] にエラー詳細を記録する。
+  ///
+  /// - [fileName]: Google Drive に保存するファイル名。
+  /// - [bytes]: アップロードする画像のバイト列。
+  /// - [mimeType]: 画像の MIME タイプ（既定値は `'image/png'`）。
+  ///
+  /// 戻り値: アップロードされたファイルの `webViewLink` または閲覧 URL。失敗時は `null`。
   Future<String?> uploadImage({
     required String fileName,
     required Uint8List bytes,

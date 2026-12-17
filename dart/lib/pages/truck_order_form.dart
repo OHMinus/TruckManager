@@ -19,6 +19,13 @@ class TruckOrderFormPage extends StatefulWidget {
   final String? initialObjectName;
   final String? initialStateName;
 
+  /// トラック予約・領収書登録および編集画面を生成する。
+  ///
+  /// - [key]: ウィジェットキー。
+  /// - [initialOrderId]: 編集対象の既存トラック予約 ID。
+  /// - [initialDate]: 利用日および領収日の初期値文字列。
+  /// - [initialObjectName]: 行事名・案件名の初期値。
+  /// - [initialStateName]: ステータスの初期値名。
   const TruckOrderFormPage({
     super.key,
     this.initialOrderId,
@@ -27,6 +34,9 @@ class TruckOrderFormPage extends StatefulWidget {
     this.initialStateName,
   });
 
+  /// このウィジェットの状態オブジェクトを生成する。
+  ///
+  /// 戻り値: [_TruckOrderFormPageState] のインスタンス。
   @override
   State<TruckOrderFormPage> createState() => _TruckOrderFormPageState();
 }
@@ -75,6 +85,7 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
   bool _isExtracting = false;
   bool _isSaving = false;
 
+  /// 初期パラメータをフォームへ設定し、既存トラック予約データの読み込みを開始する。
   @override
   void initState() {
     super.initState();
@@ -104,6 +115,10 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     _loadInitialData();
   }
 
+  /// ステータス名文字列に対応する [model.State] を返す。
+  ///
+  /// - [name]: パース対象のステータス名。
+  /// 戻り値: 一致する [model.State]。該当しない場合や空の場合は `null`。
   model.State? _parseState(String? name) {
     if (name == null || name.isEmpty) return null;
     for (final s in model.State.values) {
@@ -112,6 +127,7 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     return null;
   }
 
+  /// 各種テキストコントローラを破棄する。
   @override
   void dispose() {
     _objectNameController.dispose();
@@ -127,6 +143,7 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     super.dispose();
   }
 
+  /// 既存のトラック予約一覧を取得し、編集対象 ID が指定されていればフォームへ反映する。
   Future<void> _loadInitialData() async {
     setState(() => _isLoadingExisting = true);
     final orders = await _firestoreService.getTruckOrders();
@@ -158,6 +175,10 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     }
   }
 
+  /// 指定されたトラック予約レコードの内容をフォーム各項目へ反映する。
+  ///
+  /// - [record]: 反映元のトラック予約レコード。
+  /// - [overrideState]: 初期パラメータ等で上書き指定されたステータス。
   void _applyOrderRecord(OrderRecord record, {model.State? overrideState}) {
     final c = record.capsule;
     final raw = record.raw;
@@ -216,6 +237,10 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     _loadLinkedRentacarInvoice(record, overrideState: overrideState);
   }
 
+  /// トラック予約に紐づくレンタカー本体の請求書・領収書情報を読み込み、フォームへ反映する。
+  ///
+  /// - [record]: 対象のトラック予約レコード。
+  /// - [overrideState]: 初期パラメータ等で上書き指定されたステータス。
   Future<void> _loadLinkedRentacarInvoice(
     OrderRecord record, {
     model.State? overrideState,
@@ -277,6 +302,7 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     }
   }
 
+  /// フォームの状態をクリアし、新規トラック予約の作成モードへ切り替える。
   void _switchToNewMode() {
     setState(() {
       _editingOrderId = null;
@@ -296,6 +322,9 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     });
   }
 
+  /// 日付ピッカーを表示し、選択された日付を [controller] へ `YYYY-MM-DD` 形式で設定する。
+  ///
+  /// - [controller]: 選択結果を反映するテキストコントローラ。
   Future<void> _pickDate(TextEditingController controller) async {
     final initial =
         FirestoreService.parseFlexibleDate(controller.text) ?? DateTime.now();
@@ -310,6 +339,9 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     }
   }
 
+  /// 指定された取得元から請求書・領収書画像を選択し、バイト列を読み込む。
+  ///
+  /// - [source]: 画像の取得元（ギャラリーまたはカメラ）。
   Future<void> _pickImage(ImageSource source) async {
     try {
       final XFile? image = await _picker.pickImage(
@@ -333,6 +365,7 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     }
   }
 
+  /// 選択中の画像とプレビュー用バイト列をクリアする。
   void _clearImage() {
     setState(() {
       _selectedImage = null;
@@ -340,6 +373,7 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     });
   }
 
+  /// 選択中の画像から AI で日付・金額・発行元を抽出し、フォームへ反映する。
   Future<void> _extractWithAi() async {
     if (_selectedImage == null) return;
 
@@ -387,6 +421,7 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     );
   }
 
+  /// 入力内容を検証し、必要に応じた画像のウォーターマーク付与・アップロードとトラック予約の保存を行う。
   Future<void> _save() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
@@ -508,6 +543,7 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     }
   }
 
+  /// 確認ダイアログを表示し、現在編集中のトラック予約を Firestore から削除する。
   Future<void> _deleteCurrentOrder() async {
     final targetId = _editingOrderId;
     if (targetId == null) return;
@@ -577,6 +613,10 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     }
   }
 
+  /// ステータスに応じた進捗率（`0.0`〜`1.0`）を返す。
+  ///
+  /// - [s]: 対象の注文ステータス。
+  /// 戻り値: プログレスバー表示用の進捗値。
   double _stateProgress(model.State s) {
     switch (s) {
       case model.State.unknown:
@@ -592,6 +632,10 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     }
   }
 
+  /// トラック予約・領収書フォーム画面のウィジェットツリーを構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// 戻り値: 画面全体を表す [Widget]。
   @override
   Widget build(BuildContext context) {
     final busy = _isExtracting || _isSaving;
@@ -686,6 +730,10 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     );
   }
 
+  /// 新規作成または更新対象の既存トラック予約を選択するカードを構築する。
+  ///
+  /// - [busy]: AI 抽出または保存処理の実行中かどうか。
+  /// 戻り値: 対象予約選択カードの [Widget]。
   Widget _buildTargetSelectorCard(bool busy) {
     return Card(
       elevation: 2,
@@ -767,6 +815,10 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     );
   }
 
+  /// 現在のステータス表示と選択チップを含むカードを構築する。
+  ///
+  /// - [busy]: AI 抽出または保存処理の実行中かどうか。
+  /// 戻り値: ステータス選択カードの [Widget]。
   Widget _buildStateSelectorCard(bool busy) {
     final selectableStates = model.State.values
         .where((s) => s != model.State.unknown)
@@ -827,6 +879,10 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     );
   }
 
+  /// 行事名・利用日・担当者などの基本情報入力カードを構築する。
+  ///
+  /// - [busy]: AI 抽出または保存処理の実行中かどうか。
+  /// 戻り値: 基本情報カードの [Widget]。
   Widget _buildBasicInfoCard(bool busy) {
     return Card(
       elevation: 2,
@@ -916,6 +972,10 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     );
   }
 
+  /// 請求書・領収書の画像アップロードおよび支払い情報の入力カードを構築する。
+  ///
+  /// - [busy]: AI 抽出または保存処理の実行中かどうか。
+  /// 戻り値: 支払い・領収書情報カードの [Widget]。
   Widget _buildPaymentAndReceiptCard(bool busy) {
     final isPaid = _selectedState == model.State.paid;
 
@@ -1071,6 +1131,11 @@ class _TruckOrderFormPageState extends State<TruckOrderFormPage> {
     );
   }
 
+  /// 車種・出発店舗・出発日時・返却日時の折りたたみ入力カードを構築する。
+  ///
+  /// - [busy]: AI 抽出または保存処理の実行中かどうか。
+  /// - [initiallyExpanded]: 初期状態で展開表示するかどうか。
+  /// 戻り値: 車両・レンタル詳細カードの [Widget]。
   Widget _buildRentalDetailsCard(
     bool busy, {
     required bool initiallyExpanded,

@@ -11,6 +11,11 @@ const List<String> japaneseWeekdays = ['月', '火', '水', '木', '金', '土',
 
 final NumberFormat _yenFormatter = NumberFormat('#,###');
 
+/// 注文ステータスに対応する日本語表示ラベルを返す。
+///
+/// - [state]: 対象の注文ステータス。
+///
+/// 戻り値: 日本語のステータスラベル文字列。
 String stateLabel(model.State state) {
   switch (state) {
     case model.State.reserved:
@@ -26,6 +31,11 @@ String stateLabel(model.State state) {
   }
 }
 
+/// 注文ステータスに対応するテーマカラーを返す。
+///
+/// - [state]: 対象の注文ステータス。
+///
+/// 戻り値: ステータスを表す [Color]。
 Color stateColor(model.State state) {
   switch (state) {
     case model.State.reserved:
@@ -41,6 +51,11 @@ Color stateColor(model.State state) {
   }
 }
 
+/// 注文ステータスに対応するアイコンデータを返す。
+///
+/// - [state]: 対象の注文ステータス。
+///
+/// 戻り値: ステータスを表す [IconData]。
 IconData stateIcon(model.State state) {
   switch (state) {
     case model.State.reserved:
@@ -56,8 +71,18 @@ IconData stateIcon(model.State state) {
   }
 }
 
+/// 整数金額を日本円表記（例: `¥12,345`）にフォーマットする。
+///
+/// - [amount]: フォーマット対象の金額（円）。
+///
+/// 戻り値: カンマ区切り・通貨記号付きの金額文字列。
 String formatYen(int amount) => '¥${_yenFormatter.format(amount)}';
 
+/// 日時を `YYYY/MM/DD` 形式の文字列にフォーマットする。
+///
+/// - [d]: フォーマット対象の [DateTime]。
+///
+/// 戻り値: スラッシュ区切りの日付文字列。
 String formatDateSlash(DateTime d) {
   final y = d.year.toString().padLeft(4, '0');
   final m = d.month.toString().padLeft(2, '0');
@@ -65,6 +90,11 @@ String formatDateSlash(DateTime d) {
   return '$y/$m/$day';
 }
 
+/// 日時を ISO 形式（`YYYY-MM-DD`）の文字列にフォーマットする。
+///
+/// - [d]: フォーマット対象の [DateTime]。
+///
+/// 戻り値: ハイフン区切りの日付文字列。
 String formatDateIso(DateTime d) {
   final y = d.year.toString().padLeft(4, '0');
   final m = d.month.toString().padLeft(2, '0');
@@ -72,12 +102,21 @@ String formatDateIso(DateTime d) {
   return '$y-$m-$day';
 }
 
+/// 日時を日本語の月日・曜日表記（例: `12月5日 (土)`）にフォーマットする。
+///
+/// - [d]: フォーマット対象の [DateTime]。
+///
+/// 戻り値: 月日と曜日を含む日本語文字列。
 String formatJapaneseMonthDay(DateTime d) {
   final wd = japaneseWeekdays[d.weekday - 1];
   return '${d.month}月${d.day}日 ($wd)';
 }
 
-/// 数値または文字列から正の整数金額を抽出する（0以下・不正値は null）
+/// 数値または文字列から正の整数金額を抽出する。
+///
+/// - [raw]: パース対象の数値または金額文字列。
+///
+/// 戻り値: 正の整数金額。0 以下または変換不能な場合は `null`。
 int? parsePositiveAmount(dynamic raw) {
   if (raw == null) return null;
   if (raw is int) return raw > 0 ? raw : null;
@@ -91,7 +130,11 @@ int? parsePositiveAmount(dynamic raw) {
   return (parsed != null && parsed > 0) ? parsed : null;
 }
 
-/// OrderRecord がレンタカー本体の請求書/領収書かどうかを判定する
+/// [OrderRecord] がレンタカー本体の請求書または領収書かどうかを判定する。
+///
+/// - [record]: 判定対象の注文・請求書レコード。
+///
+/// 戻り値: レンタカー本体の請求書/領収書であれば `true`、それ以外は `false`。
 bool isRentacarInvoice(OrderRecord record) {
   if (!record.capsule.isInvoice) return false;
   final cat = record.raw['invoiceCategory']?.toString().trim().toLowerCase() ?? '';
@@ -117,6 +160,15 @@ class TruckCostBreakdown {
   final List<OrderRecord> allInvoices;
   final bool usesLegacyTruckAmountFallback;
 
+  /// トラック予約の費用内訳 [TruckCostBreakdown] を生成する。
+  ///
+  /// - [rentacarAmount]: レンタカー本体の合計金額。
+  /// - [relatedAmount]: ガソリン代・高速代など関連費用の合計金額。
+  /// - [totalIncludingRelated]: レンタカー本体と関連費用の合算金額。
+  /// - [rentacarInvoices]: レンタカー本体として分類された請求書レコード一覧。
+  /// - [otherRelatedInvoices]: その他関連費用として分類された請求書レコード一覧。
+  /// - [allInvoices]: 重複除去済みの紐づき全請求書レコード一覧。
+  /// - [usesLegacyTruckAmountFallback]: 請求書未紐づけ時に親予約側の旧金額へフォールバックしたかどうか。
   const TruckCostBreakdown({
     required this.rentacarAmount,
     required this.relatedAmount,
@@ -128,7 +180,12 @@ class TruckCostBreakdown {
   });
 }
 
-/// トラック予約とそれに紐づく invoices レコードから、レンタカー単体・関連費用・合計額を算出する
+/// トラック予約とそれに紐づく `invoices` レコードから、レンタカー単体・関連費用・合計額を算出する。
+///
+/// - [truckOrder]: 親となるトラック予約レコード。
+/// - [linkedInvoices]: 親予約に紐づく請求書・領収書レコードのリスト。
+///
+/// 戻り値: 集計された [TruckCostBreakdown]。
 TruckCostBreakdown calculateTruckCostBreakdown(
   OrderRecord truckOrder,
   List<OrderRecord> linkedInvoices,
@@ -178,7 +235,12 @@ TruckCostBreakdown calculateTruckCostBreakdown(
   );
 }
 
-/// メモリ上の全レコード一覧から、指定トラック予約に紐づく invoices を抽出する
+/// メモリ上の全レコード一覧から、指定トラック予約に紐づく `invoices` レコードを抽出する。
+///
+/// - [truckOrderId]: 紐づけ先となる親トラック予約の ID。
+/// - [allRecords]: 検索対象となる全 [OrderRecord] のリスト。
+///
+/// 戻り値: 指定トラック予約に紐づく請求書・領収書レコードのリスト。
 List<OrderRecord> findLinkedInvoicesInMemory(
   String truckOrderId,
   List<OrderRecord> allRecords,
@@ -208,7 +270,11 @@ List<OrderRecord> findLinkedInvoicesInMemory(
   }).toList();
 }
 
-/// 既に `invoices` にレンタカー請求書/領収書が紐付いている親トラック予約 ID の集合を返す
+/// 既に `invoices` にレンタカー請求書/領収書が紐付いている親トラック予約 ID の集合を返す。
+///
+/// - [allRecords]: 走査対象となる全 [OrderRecord] のリスト。
+///
+/// 戻り値: レンタカー本体請求書が紐付いている親トラック予約 ID の [Set]。
 Set<String> findTruckIdsWithRentacarInvoice(List<OrderRecord> allRecords) {
   final truckIds = <String>{};
   final rentacarInvoiceIds = <String>{};
@@ -246,7 +312,11 @@ Set<String> findTruckIdsWithRentacarInvoice(List<OrderRecord> allRecords) {
   return truckIds;
 }
 
-/// 請求集計・未払合計で二重計上を防ぐため、レンタカー領収書が `invoices` 側に存在する親トラック予約を除外した一覧を返す
+/// 請求集計・未払合計で二重計上を防ぐため、レンタカー領収書が `invoices` 側に存在する親トラック予約を除外した一覧を返す。
+///
+/// - [allRecords]: フィルタリング対象となる全 [OrderRecord] のリスト。
+///
+/// 戻り値: 重複計上の対象となる親トラック予約を除外したレコードリスト。
 List<OrderRecord> deduplicateBilledRecords(List<OrderRecord> allRecords) {
   final truckIdsWithRentacar = findTruckIdsWithRentacarInvoice(allRecords);
   if (truckIdsWithRentacar.isEmpty) return allRecords;
@@ -256,7 +326,13 @@ List<OrderRecord> deduplicateBilledRecords(List<OrderRecord> allRecords) {
       .toList();
 }
 
-/// OrderRecord から請求/支払金額を抽出する（不明・未設定時は 0）
+/// [OrderRecord] から請求または支払金額を抽出する。
+///
+/// 請求書レコードとトラック予約レコードで参照するフィールドの優先順位を切り替える。
+///
+/// - [record]: 金額を抽出する対象レコード。
+///
+/// 戻り値: 抽出された正の整数金額。不明・未設定時は `0`。
 int extractOrderAmount(OrderRecord record) {
   final raw = record.raw;
   final capsule = record.capsule;
@@ -276,7 +352,11 @@ int extractOrderAmount(OrderRecord record) {
       0;
 }
 
-/// OrderRecord から集計・カレンダー表示用の基準日付（UTC 日付）を抽出する
+/// [OrderRecord] から集計・カレンダー表示用の基準日付（UTC 日付）を抽出する。
+///
+/// - [record]: 日付を抽出する対象レコード。
+///
+/// 戻り値: パースに成功した UTC の [DateTime]。有効な日付が見つからない場合は `null`。
 DateTime? extractEffectiveDate(OrderRecord record) {
   final raw = record.raw;
   final capsule = record.capsule;
@@ -300,7 +380,12 @@ DateTime? extractEffectiveDate(OrderRecord record) {
   return null;
 }
 
-/// 自身の objectName、または未設定時は親トラック予約の objectName から Event Name を解決する
+/// 自身の `objectName`、または未設定時は親トラック予約の `objectName` からイベント名を解決する。
+///
+/// - [record]: イベント名を解決したい対象レコード。
+/// - [recordsById]: 親レコード参照用の ID→[OrderRecord] マップ。
+///
+/// 戻り値: 解決されたイベント名。いずれも取得できない場合は [kUnknownEventName]。
 String resolveEventName(
   OrderRecord record,
   Map<String, OrderRecord> recordsById,
@@ -343,10 +428,19 @@ class DateRangeUtc {
   final DateTime? start;
   final DateTime? end;
 
+  /// UTC 基準の日付範囲 [DateRangeUtc] を生成する。
+  ///
+  /// - [start]: 期間の開始日（UTC、`null` は下限なし）。
+  /// - [end]: 期間の終了日（UTC、`null` は上限なし）。
   const DateRangeUtc({this.start, this.end});
 }
 
-/// プリセット期間を UTC 日付の閉区間 [start, end] に解決する
+/// プリセット期間を UTC 日付の閉区間 `[start, end]` に解決する。
+///
+/// - [preset]: 解決対象の [BillingPeriodPreset]。
+/// - [now]: 基準日時（テスト用などで任意指定可能。省略時は現在日時）。
+///
+/// 戻り値: 解決された開始日・終了日を保持する [DateRangeUtc]。
 DateRangeUtc resolvePresetRange(
   BillingPeriodPreset preset, {
   DateTime? now,
@@ -404,6 +498,12 @@ class BillingItem {
   final int amount;
   final DateTime? effectiveDate;
 
+  /// 集計結果の個別明細を表す [BillingItem] を生成する。
+  ///
+  /// - [record]: 元となる [OrderRecord]。
+  /// - [eventName]: 解決済みのイベント名。
+  /// - [amount]: 抽出済みの金額（円）。
+  /// - [effectiveDate]: 集計基準日（UTC）。
   const BillingItem({
     required this.record,
     required this.eventName,
@@ -428,6 +528,22 @@ class EventBillingGroup {
   final DateTime? latestDate;
   final List<BillingItem> items;
 
+  /// イベント名単位の集計グループ [EventBillingGroup] を生成する。
+  ///
+  /// - [eventName]: グループ化されたイベント名。
+  /// - [totalAmount]: グループ内の合計金額。
+  /// - [rentacarAmount]: レンタカー本体の合計金額。
+  /// - [relatedAmount]: 関連費用の合計金額。
+  /// - [paidAmount]: 支払済み金額の合計。
+  /// - [unpaidAmount]: 未払い金額の合計。
+  /// - [otherAmount]: 支払済み・未払い以外のステータス金額合計。
+  /// - [itemCount]: グループに含まれる明細件数。
+  /// - [unknownAmountCount]: 金額が 0 円以下の明細件数。
+  /// - [truckCount]: レンタカー・トラック予約扱いの件数。
+  /// - [invoiceCount]: 関連請求書・領収書の件数。
+  /// - [earliestDate]: グループ内で最も古い基準日。
+  /// - [latestDate]: グループ内で最も新しい基準日。
+  /// - [items]: グループに属する [BillingItem] の一覧。
   const EventBillingGroup({
     required this.eventName,
     required this.totalAmount,
@@ -458,6 +574,18 @@ class EventBillingSummary {
   final List<EventBillingGroup> groups;
   final List<String> allAvailableEventNames;
 
+  /// イベント別請求集計の全体サマリー [EventBillingSummary] を生成する。
+  ///
+  /// - [totalAmount]: 全体の合計金額。
+  /// - [rentacarAmount]: 全体のレンタカー本体合計金額。
+  /// - [relatedAmount]: 全体の関連費用合計金額。
+  /// - [paidAmount]: 全体の支払済み合計金額。
+  /// - [unpaidAmount]: 全体の未払い合計金額。
+  /// - [totalItemCount]: 集計対象となった全明細件数。
+  /// - [unknownAmountCount]: 金額未設定（0 円以下）の明細件数。
+  /// - [undatedExcludedCount]: 期間指定により日付不明で除外された件数。
+  /// - [groups]: ソート済みの [EventBillingGroup] 一覧。
+  /// - [allAvailableEventNames]: 絞り込み候補として利用可能な全イベント名一覧。
   const EventBillingSummary({
     required this.totalAmount,
     this.rentacarAmount = 0,
@@ -472,6 +600,13 @@ class EventBillingSummary {
   });
 }
 
+/// レコードのステータスと金額が [BillingStatusFilter] に合致するかを判定する。
+///
+/// - [state]: レコードの注文ステータス。
+/// - [amount]: レコードから抽出した金額。
+/// - [filter]: 適用するステータスフィルタ。
+///
+/// 戻り値: フィルタ条件を満たす場合は `true`。
 bool _matchesStatusFilter(
   model.State state,
   int amount,
@@ -491,6 +626,12 @@ bool _matchesStatusFilter(
   }
 }
 
+/// レコードの種別が [BillingTypeFilter] に合致するかを判定する。
+///
+/// - [record]: 判定対象の [OrderRecord]。
+/// - [filter]: 適用する種別フィルタ。
+///
+/// 戻り値: フィルタ条件を満たす場合は `true`。
 bool _matchesTypeFilter(
   OrderRecord record,
   BillingTypeFilter filter,
@@ -505,7 +646,20 @@ bool _matchesTypeFilter(
   }
 }
 
-/// 注文・請求書レコードを期間および Event Name で絞り込み、Event Name 別に集計する
+/// 注文・請求書レコードを期間およびイベント名で絞り込み、イベント名別に集計する。
+///
+/// レンタカー領収書が `invoices` 側に存在する親トラック予約は二重計上防止のため除外する。
+///
+/// - [allRecords]: 集計対象となる全 [OrderRecord] のリスト。
+/// - [startDate]: 集計期間の開始日（省略時は下限なし）。
+/// - [endDate]: 集計期間の終了日（省略時は上限なし）。
+/// - [eventQuery]: イベント名の部分一致検索クエリ（大文字小文字無視）。
+/// - [exactEventName]: イベント名の完全一致フィルタ（指定時は [eventQuery] より優先）。
+/// - [statusFilter]: ステータス絞り込み条件（既定値は [BillingStatusFilter.billed]）。
+/// - [typeFilter]: レコード種別絞り込み条件（既定値は [BillingTypeFilter.all]）。
+/// - [sortBy]: 集計グループの並び順（既定値は [EventBillingSort.amountDesc]）。
+///
+/// 戻り値: 全体合計とイベント別グループを含む [EventBillingSummary]。
 EventBillingSummary aggregateEventBilling(
   List<OrderRecord> allRecords, {
   DateTime? startDate,

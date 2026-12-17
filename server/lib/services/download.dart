@@ -1,6 +1,11 @@
 import 'dart:io';
 
 class RetriveService {
+  /// 指定された URL からファイルを HTTP GET でダウンロードし、ローカルパスへ保存する。
+  ///
+  /// - [url]: ダウンロード元の URL。
+  /// - [savePath]: 保存先のローカルファイルパス。
+  /// 例外: HTTP ステータスコードが 200 以外の場合、または通信・ファイル書き込みエラー発生時に例外をスローする。
   static Future<void> downloadFile(String url, String savePath) async {
     final client = HttpClient();
     try {

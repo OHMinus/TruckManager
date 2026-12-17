@@ -4,6 +4,10 @@ import 'package:truck_manager/services/firestore_service.dart';
 import 'package:truck_manager/services/asset_loader.dart';
 import 'package:truck_manager/services/spread_sheet.dart';
 
+/// レンタカー予約通知ワークフローを実行する CLI エントリーポイント。
+///
+/// Gmail・Firestore・Google スプレッドシートの各サービスを初期化し、
+/// [RentACarWorkflow.run] を呼び出して通知処理を実行する。
 Future<void> main() async {
   print('Starting Rent-a-car notification endpoint...');
   try {

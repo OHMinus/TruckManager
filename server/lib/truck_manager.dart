@@ -21,9 +21,21 @@ class AppService {
   final GmailService _gmail;
   final SpreadSheetService _spreadsheet;
 
+  /// [AppService] インスタンスを生成する。
+  ///
+  /// - [_pdf]: PDF からの請求書抽出・透かし画像生成を行うサービス。
+  /// - [_drive]: Google Drive へのファイルアップロードを行うサービス。
+  /// - [_firestore]: Firestore への読み書きを行うサービス。
+  /// - [_gmail]: Gmail メールおよび添付ファイルの取得・既読化を行うサービス。
+  /// - [_spreadsheet]: スプレッドシートからシフト情報を取得するサービス。
   AppService(this._pdf, this._drive, this._firestore, this._gmail,
       this._spreadsheet);
 
+  /// 指定キーのアセット値を読み込み、読み込み失敗時はフォールバック値を返す。
+  ///
+  /// - [key]: 読み込むアセットまたは環境変数のキー名。
+  /// - [fallback]: 取得に失敗した場合に返す既定値。
+  /// 戻り値: 取得した文字列、または失敗時の [fallback]。
   Future<String> _readAssetOrDefault(String key, String fallback) async {
     try {
       return await AssetLoader.readAsset(key);
@@ -32,6 +44,11 @@ class AppService {
     }
   }
 
+  /// 未読の請求書メールを取得し、PDF 解析・透かし画像生成・Google Drive アップロード・Firestore 保存を行うワークフローを実行する。
+  ///
+  /// Gmail の `is:unread label:truck-invoice` に一致するメールから PDF 添付ファイルを抽出し、
+  /// 親トラック予約およびスプレッドシートのシフト情報と紐づけて `invoices` コレクションへ保存する。
+  /// デバッグモード以外では処理成功後にメールを既読化し、一時ディレクトリをクリーンアップする。
   Future<void> runInvoiceSyncWorkflow() async {
     print('Invoice processing workflow started.');
     final baseUrl = await AssetLoader.readAsset("BASE_URL");

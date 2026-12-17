@@ -20,6 +20,16 @@ class _DetailData {
   final List<Map<String, dynamic>> history;
   final List<DuplicateOrderCandidate> duplicateCandidates;
 
+  /// 詳細画面に表示するデータをまとめて初期化する。
+  ///
+  /// - [capsule]: 対象オーダーの [model.OrderCapsule]。
+  /// - [raw]: Firestore から取得した生データマップ。
+  /// - [collection]: 取得元コレクション名。
+  /// - [relatedInvoices]: トラック予約に紐づく関連請求書・領収書一覧。
+  /// - [parentTruckOrder]: 請求書・領収書に紐づく親トラック予約。
+  /// - [parentRelatedInvoices]: 親トラック予約に紐づく関連請求書一覧。
+  /// - [history]: オーダーの更新履歴一覧。
+  /// - [duplicateCandidates]: 重複の可能性があるオーダー候補一覧。
   const _DetailData({
     required this.capsule,
     required this.raw,
@@ -37,8 +47,15 @@ enum _VehicleCategory { aluminum, flatbed, van, generic }
 class DetailPage extends StatefulWidget {
   final String id;
 
+  /// 指定したオーダー ID の詳細画面を生成する。
+  ///
+  /// - [key]: ウィジェットのキー。
+  /// - [id]: 表示対象オーダーのドキュメント ID。
   const DetailPage({super.key, required this.id});
 
+  /// このウィジェットに対応する [_DetailPageState] を生成する。
+  ///
+  /// 戻り値: 新しく生成された [_DetailPageState]。
   @override
   State<DetailPage> createState() => _DetailPageState();
 }
@@ -49,12 +66,16 @@ class _DetailPageState extends State<DetailPage> {
 
   late Future<_DetailData> _detailFuture;
 
+  /// 状態を初期化し、対象オーダーの詳細データ取得を開始する。
   @override
   void initState() {
     super.initState();
     _detailFuture = _fetchDetailData(widget.id);
   }
 
+  /// ウィジェット更新時にオーダー ID が変更されていれば詳細データを再取得する。
+  ///
+  /// - [oldWidget]: 更新前の [DetailPage] インスタンス。
   @override
   void didUpdateWidget(covariant DetailPage oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -65,12 +86,18 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  /// 現在のオーダー ID で詳細データを再読み込みする。
   void _reload() {
     setState(() {
       _detailFuture = _fetchDetailData(widget.id);
     });
   }
 
+  /// Firestore からオーダー詳細・更新履歴・重複候補・関連レコードを一括取得する。
+  ///
+  /// - [id]: 取得対象オーダーのドキュメント ID。
+  /// 戻り値: 詳細画面の描画に必要な情報をまとめた [_DetailData]。
+  /// 例外: 該当するオーダーが存在しない場合に [Exception] をスローする。
   Future<_DetailData> _fetchDetailData(String id) async {
     final record = await _firestoreService.getOrderRecordById(id);
     if (record == null) throw Exception("Order not found");
@@ -147,6 +174,9 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  /// 指定した URL 文字列を外部ブラウザまたは対応アプリで開く。
+  ///
+  /// - [urlString]: 起動対象の URL 文字列。空文字や不正な URL の場合は何もしない。
   Future<void> _launchUrl(String urlString) async {
     if (urlString.isEmpty) return;
     final Uri? url = Uri.tryParse(urlString);
@@ -157,6 +187,10 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  /// 動的型の金額データから整数値を抽出してパースする。
+  ///
+  /// - [raw]: `int`、`num`、または通貨記号等を含む金額文字列。
+  /// 戻り値: パースできた整数値。解析できない場合は `null`。
   int? _parseAmount(dynamic raw) {
     if (raw == null) return null;
     if (raw is int) return raw;
@@ -169,6 +203,10 @@ class _DetailPageState extends State<DetailPage> {
     return null;
   }
 
+  /// 金額文字列を日本円表示（`¥#,###`）に整形する。
+  ///
+  /// - [rawPrice]: 生の金額文字列。
+  /// 戻り値: 整形済みの金額文字列。数値化できない場合はトリム済み文字列、空の場合は `'未設定'`。
   String _formatPaymentAmount(String rawPrice) {
     final parsed = _parseAmount(rawPrice);
     if (parsed != null) {
@@ -180,6 +218,10 @@ class _DetailPageState extends State<DetailPage> {
     return '未設定';
   }
 
+  /// Base64 エンコードされた画像文字列をバイト配列にデコードする。
+  ///
+  /// - [rawBase64]: Base64 文字列（文字列以外や空文字の場合は無視される）。
+  /// 戻り値: デコードされた [Uint8List]。無効またはデコード失敗時は `null`。
   Uint8List? _decodeInlineImage(dynamic rawBase64) {
     if (rawBase64 is! String || rawBase64.isEmpty) return null;
     try {
@@ -189,7 +231,12 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  // 憶測: プログレスバーの進捗度を予約済み〜支払済みの順序で進行すると仮定しています
+  /// 注文ステータスに応じたプログレスバーの進捗率（0.0〜1.0）を返す。
+  ///
+  /// 予約済み〜支払済みの順序で段階的に進捗する前提で算出する。
+  ///
+  /// - [state]: 対象の注文ステータス。
+  /// 戻り値: `0.0`〜`1.0` の進捗値。
   double _getStateProgress(model.State state) {
     switch (state) {
       case model.State.unknown:
@@ -205,9 +252,17 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  /// 車種文字列がアルミトラックに該当するかを判定する。
+  ///
+  /// - [carType]: 判定対象の車種文字列。
+  /// 戻り値: アルミトラックの場合は `true`、それ以外は `false`。
   bool _isAluminumTruck(String? carType) =>
       _classifyCarType(carType) == _VehicleCategory.aluminum;
 
+  /// 車種文字列にパワーゲート（PG）装備を示す表記が含まれるかを判定する。
+  ///
+  /// - [carType]: 判定対象の車種文字列。
+  /// 戻り値: パワーゲート付きと判定された場合は `true`、それ以外は `false`。
   bool _hasPowerGate(String? carType) {
     final t = (carType ?? '').toUpperCase();
     return t.contains('ロング') ||
@@ -216,6 +271,10 @@ class _DetailPageState extends State<DetailPage> {
         t.contains('ゲート');
   }
 
+  /// 車種文字列から表示用の車両カテゴリを分類する。
+  ///
+  /// - [carType]: 分類対象の車種文字列。
+  /// 戻り値: 該当する [_VehicleCategory]。判別できない場合は [_VehicleCategory.generic]。
   _VehicleCategory _classifyCarType(String? carType) {
     final t = (carType ?? '').toUpperCase();
     if (t.contains('アルミ') || t.contains('R-') || t.contains('RE')) {
@@ -235,6 +294,10 @@ class _DetailPageState extends State<DetailPage> {
     return _VehicleCategory.generic;
   }
 
+  /// 請求書・領収書に連携するトラック予約を選択するダイアログを表示し、連携を更新する。
+  ///
+  /// - [invoiceOrder]: 連携元の請求書・領収書カプセル。
+  /// - [currentParentId]: 現在連携されている親トラック予約の ID（未連携時は空文字）。
   Future<void> _showLinkTruckDialog(
     model.OrderCapsule invoiceOrder,
     String currentParentId,
@@ -400,6 +463,9 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  /// 削除確認ダイアログを表示し、承認された場合にオーダーを削除する。
+  ///
+  /// - [data]: 削除対象オーダーを含む [_DetailData]。
   Future<void> _confirmAndDeleteOrder(_DetailData data) async {
     final order = data.capsule;
     final targetId = order.id.isNotEmpty ? order.id : widget.id;
@@ -461,6 +527,11 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  /// 領収書情報の削除確認ダイアログを表示し、承認された場合に証憑データをクリアする。
+  ///
+  /// - [targetOrderId]: 対象オーダーのドキュメント ID。
+  /// - [isInvoice]: 請求書・領収書カプセル自体を対象とする場合は `true`。
+  /// - [rentacarInvoiceId]: トラック予約に紐づくレンタカー領収書ドキュメント ID（存在する場合）。
   Future<void> _confirmAndClearReceipt(
     String targetOrderId, {
     bool isInvoice = false,
@@ -522,6 +593,11 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  /// トラック予約に紐づく領収書を別のトラック予約へ移動するダイアログを表示し、移動を実行する。
+  ///
+  /// - [sourceOrder]: 移動元トラック予約の [model.OrderCapsule]。
+  /// - [rawData]: 移動元トラック予約の生データマップ。
+  /// - [rentacarInvoice]: 移動対象のレンタカー領収書レコード（別ドキュメント管理の場合）。
   Future<void> _showMoveReceiptToOrderDialog(
     model.OrderCapsule sourceOrder,
     Map<String, dynamic> rawData, {
@@ -722,6 +798,9 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  /// 別のトラック予約に登録された領収書を選択し、この予約へ移動・連携するダイアログを表示する。
+  ///
+  /// - [targetOrder]: 領収書の連携先となるトラック予約の [model.OrderCapsule]。
   Future<void> _showPullReceiptFromOrderDialog(
     model.OrderCapsule targetOrder,
   ) async {
@@ -910,6 +989,10 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  /// 同一日時の重複候補を選択して2つのオーダーをマージするダイアログを表示し、統合を実行する。
+  ///
+  /// - [data]: 現在表示中オーダーの [_DetailData]。
+  /// - [preselectedOrderId]: ダイアログ初期表示時に選択状態にする候補オーダーの ID。
   Future<void> _showMergeOrderDialog(
     _DetailData data, {
     String? preselectedOrderId,
@@ -1201,6 +1284,10 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  /// オーダー詳細画面のルート [Scaffold] を構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// 戻り値: AppBar と詳細ボディを含む [Widget]。
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<_DetailData>(
@@ -1270,6 +1357,11 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 非同期取得した [_DetailData] の状態に応じて画面本体を構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// - [snapshot]: [_detailFuture] の非同期スナップショット。
+  /// 戻り値: ローディング・エラー・またはオーダー詳細コンテンツを表示する [Widget]。
   Widget _buildBody(
     BuildContext context,
     AsyncSnapshot<_DetailData> snapshot,
@@ -1550,6 +1642,11 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// トラック予約向けの車両ヘッダー（イラストバナーおよび PG・準中型免許の注意喚起）を構築する。
+  ///
+  /// - [carType]: 車種文字列。
+  /// - [isSemiMedium]: 準中型免許が必要な車両（2t など）の場合は `true`。
+  /// 戻り値: ヘッダーメディアの [Widget]。
   Widget _buildTruckHeaderMedia(
     String? carType,
     bool isSemiMedium,
@@ -1629,6 +1726,13 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 車種カテゴリ・装備バッジ・車両シルエットを描画するグラデーションバナーを構築する。
+  ///
+  /// - [carType]: 車種文字列。
+  /// - [isSemiMedium]: 準中型免許バッジを表示する場合は `true`。
+  /// - [isAluminum]: アルミトラックの場合は `true`。
+  /// - [hasPg]: パワーゲート装備車両の場合は `true`。
+  /// 戻り値: 車両イラストバナーの [Widget]。
   Widget _buildVehicleSchematicBanner(
     String? carType,
     bool isSemiMedium,
@@ -1779,6 +1883,10 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 請求書・領収書向けのヘッダーメディア（インライン画像または代替アイコン）を構築する。
+  ///
+  /// - [inlineImageBytes]: 表示する画像のバイト配列。未設定時はプレースホルダーを表示する。
+  /// 戻り値: ヘッダーメディアの [Widget]。
   Widget _buildInvoiceHeaderMedia(Uint8List? inlineImageBytes) {
     if (inlineImageBytes != null) {
       return ClipRRect(
@@ -1803,6 +1911,11 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// トラック予約の金額サマリーカード（レンタカー単体・関連費用・合計）を構築する。
+  ///
+  /// - [truckRecord]: 対象のトラック予約レコード。
+  /// - [breakdown]: 算出済みの [TruckCostBreakdown]。
+  /// 戻り値: 金額サマリーを表示する [Card] ウィジェット。
   Widget _buildPaymentSummaryCard(
     OrderRecord truckRecord,
     TruckCostBreakdown breakdown,
@@ -1932,6 +2045,12 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 請求書・領収書の金額サマリーカード（請求/領収金額および連携トラックの金額）を構築する。
+  ///
+  /// - [order]: 対象の請求書・領収書カプセル。
+  /// - [parentTruckOrder]: 連携されている親トラック予約（未連携時は `null`）。
+  /// - [parentRelatedInvoices]: 親トラック予約に紐づく関連請求書一覧。
+  /// 戻り値: 金額サマリーを表示する [Card] ウィジェット。
   Widget _buildInvoiceSummaryCard(
     model.OrderCapsule order,
     OrderRecord? parentTruckOrder,
@@ -2044,6 +2163,12 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 請求書・領収書カプセルに紐づく領収書・証憑情報カードを構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// - [order]: 対象の請求書・領収書カプセル。
+  /// - [rawData]: Firestore から取得した生データマップ。
+  /// 戻り値: 領収書・証憑カードを表示する [Card] ウィジェット。
   Widget _buildInvoiceReceiptCard(
     BuildContext context,
     model.OrderCapsule order,
@@ -2166,6 +2291,13 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// トラック予約に紐づくレンタカー領収書・請求書カードを構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// - [truckRecord]: 対象のトラック予約レコード。
+  /// - [rawData]: Firestore から取得した生データマップ。
+  /// - [breakdown]: レンタカー領収書情報を含む [TruckCostBreakdown]。
+  /// 戻り値: トラック領収書カードを表示する [Card] ウィジェット。
   Widget _buildTruckReceiptCard(
     BuildContext context,
     OrderRecord truckRecord,
@@ -2382,6 +2514,12 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// トラック予約に紐づくその他の関連請求書一覧カードを構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// - [order]: 対象のトラック予約カプセル。
+  /// - [relatedInvoices]: 関連する請求書レコードの一覧。
+  /// 戻り値: 関連請求書一覧を表示する [Card] ウィジェット。
   Widget _buildRelatedInvoicesCard(
     BuildContext context,
     model.OrderCapsule order,
@@ -2499,6 +2637,13 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 請求書・領収書に連携されている親トラック予約の表示・変更カードを構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// - [invoiceOrder]: 対象の請求書・領収書カプセル。
+  /// - [parentTruckOrder]: 連携中の親トラック予約（未連携時は `null`）。
+  /// - [parentRelatedInvoices]: 親トラック予約に紐づく関連請求書一覧。
+  /// 戻り値: 関連トラック予約カードを表示する [Card] ウィジェット。
   Widget _buildParentTruckOrderCard(
     BuildContext context,
     model.OrderCapsule invoiceOrder,
@@ -2581,6 +2726,10 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 履歴エントリのタイムスタンプ文字列をローカル時刻の `yyyy-MM-dd HH:mm` 形式に整形する。
+  ///
+  /// - [raw]: 生の日時文字列（ISO 8601 等）。
+  /// 戻り値: 整形済みの日時文字列。空文字の場合は `'-'`、パース不可時は元の文字列を返す。
   String _formatHistoryTimestamp(String raw) {
     if (raw.isEmpty) return '-';
     final dt = DateTime.tryParse(raw);
@@ -2588,6 +2737,10 @@ class _DetailPageState extends State<DetailPage> {
     return DateFormat('yyyy-MM-dd HH:mm').format(dt.toLocal());
   }
 
+  /// ステータス名文字列を対応する日本語ラベルに変換する。
+  ///
+  /// - [stateName]: [model.State] の列挙名文字列。
+  /// 戻り値: 日本語のステータスラベル。一致しない場合は元の文字列、空または `null` の場合は空文字。
   String _formatStateLabel(String? stateName) {
     if (stateName == null || stateName.isEmpty) return '';
     for (final s in model.State.values) {
@@ -2598,6 +2751,10 @@ class _DetailPageState extends State<DetailPage> {
     return stateName;
   }
 
+  /// オーダーの更新履歴を折りたたみ可能なリストで表示するカードを構築する。
+  ///
+  /// - [history]: 更新履歴エントリのマップ一覧。
+  /// 戻り値: 更新履歴カードを表示する [Card] ウィジェット。
   Widget _buildOrderHistoryCard(List<Map<String, dynamic>> history) {
     return Card(
       elevation: 2,
@@ -2686,6 +2843,12 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// アイコン・ラベル・値を1行で表示する基本情報用の行ウィジェットを構築する。
+  ///
+  /// - [icon]: 先頭に表示するアイコン。
+  /// - [label]: 項目名ラベル。
+  /// - [value]: 表示する値（空文字の場合は `'-'` を表示）。
+  /// 戻り値: 整形された行 [Widget]。
   Widget _buildListTile(IconData icon, String label, String value) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8.0),
@@ -2714,6 +2877,11 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 生データのキーと値を1行で表示するウィジェットを構築する（URL 値はタップで起動可能）。
+  ///
+  /// - [label]: フィールド名。
+  /// - [value]: フィールド値の文字列表現。
+  /// 戻り値: キーと値を表示する行 [Widget]。
   Widget _buildRawDataRow(String label, String value) {
     final bool isUrl =
         value.startsWith('http://') || value.startsWith('https://');
@@ -2762,12 +2930,21 @@ class _VehicleSilhouettePainter extends CustomPainter {
   final bool hasPowerGate;
   final bool isLongBody;
 
+  /// 車両シルエット描画用の [_VehicleSilhouettePainter] を生成する。
+  ///
+  /// - [category]: 描画する車両のカテゴリ。
+  /// - [hasPowerGate]: パワーゲート（昇降プラットフォーム・油圧アーム）を描画する場合は `true`。
+  /// - [isLongBody]: ロングボディ仕様で描画する場合は `true`。
   const _VehicleSilhouettePainter({
     required this.category,
     this.hasPowerGate = false,
     this.isLongBody = false,
   });
 
+  /// バナー領域の右側に車両カテゴリのシルエット（必要に応じてパワーゲート含む）を描画する。
+  ///
+  /// - [canvas]: 描画先キャンバス。
+  /// - [size]: 描画領域のサイズ。
   @override
   void paint(Canvas canvas, Size size) {
     final fillPaint = Paint()
@@ -2910,6 +3087,10 @@ class _VehicleSilhouettePainter extends CustomPainter {
     );
   }
 
+  /// カテゴリや装備フラグが変化した場合にのみ再描画が必要か判定する。
+  ///
+  /// - [oldDelegate]: 前回の [_VehicleSilhouettePainter] インスタンス。
+  /// 戻り値: 再描画が必要な場合は `true`、不要な場合は `false`。
   @override
   bool shouldRepaint(covariant _VehicleSilhouettePainter oldDelegate) =>
       oldDelegate.category != category ||

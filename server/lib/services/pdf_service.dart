@@ -15,6 +15,12 @@ class MechanicalOcrResult {
   final String rawText;
   final List<String> matchedAmountLines;
 
+  /// [MechanicalOcrResult] インスタンスを生成する。
+  ///
+  /// - [invoice]: 機械的 OCR テキストから解析した請求書情報。
+  /// - [method]: 採用された抽出方式（`'pdftotext'`・`'tesseract'`・`'none'`）。
+  /// - [rawText]: 抽出された生の全文テキスト。
+  /// - [matchedAmountLines]: 金額・合計に関連する抽出行のリスト。
   const MechanicalOcrResult({
     required this.invoice,
     required this.method,
@@ -22,6 +28,7 @@ class MechanicalOcrResult {
     this.matchedAmountLines = const [],
   });
 
+  /// 解析された請求書の合計金額を返す。
   int get totalAmount => invoice.totalAmount;
 }
 
@@ -32,12 +39,21 @@ class PdfService {
     'gemini-3.5-flash-lite',
   ];
 
+  /// 内部用の [PdfService] コンストラクタ。
   PdfService._();
 
+  /// [PdfService] インスタンスを非同期生成する。
+  ///
+  /// 戻り値: 新しい [PdfService] インスタンス。
   static Future<PdfService> create() async {
     return PdfService._();
   }
 
+  /// 抽出された請求書情報が不完全であり、Gemini API によるフォールバック抽出が必要かを判定する。
+  ///
+  /// - [invoice]: 検証対象の [InvoiceCapsule]。
+  /// - [amountBorder]: 金額の最低しきい値（既定値 `0`）。
+  /// 戻り値: フォールバック抽出が必要であれば `true`、不要であれば `false`。
   static bool needsGeminiFallback(
     InvoiceCapsule invoice, {
     int amountBorder = 0,
@@ -48,6 +64,10 @@ class PdfService {
         invoice.isExtractionInvalid;
   }
 
+  /// JSON の文字列フィールドを正規化し、空値・`'不明'`・`'null'` を空文字列へ変換する。
+  ///
+  /// - [raw]: JSON から取得した生の値。
+  /// 戻り値: トリム済みの文字列、または無効値の場合は空文字列。
   static String _cleanJsonStringField(dynamic raw) {
     if (raw == null) return '';
     final trimmed = raw.toString().trim();
@@ -59,6 +79,10 @@ class PdfService {
     return trimmed;
   }
 
+  /// JSON の金額フィールド（数値または文字列）から正の整数金額を解析する。
+  ///
+  /// - [raw]: JSON から取得した生の金額値。
+  /// 戻り値: 解析された正の整数金額。無効または 0 以下の場合は `0`。
   static int _parseAmountField(dynamic raw) {
     if (raw is num) {
       final val = raw.toInt();
@@ -73,6 +97,10 @@ class PdfService {
     return 0;
   }
 
+  /// Gemini API が返却した JSON テキストから [InvoiceCapsule] を解析・生成する。
+  ///
+  /// - [rawText]: Gemini API の応答テキスト（前後に余分な文字が含まれていても `{...}` を抽出）。
+  /// 戻り値: 解析に成功した [InvoiceCapsule]。JSON 形式でない場合や失敗時は `null`。
   static InvoiceCapsule? parseGeminiInvoiceJson(String rawText) {
     final trimmedRaw = rawText.trim();
     if (trimmedRaw.isEmpty) return null;
@@ -108,6 +136,12 @@ class PdfService {
     }
   }
 
+  /// `pdftotext` による抽出結果と Gemini による抽出結果をマージし、より完全な [InvoiceCapsule] を返す。
+  ///
+  /// 各フィールドは [geminiResult] の有効値を優先し、空の場合は [pdfTextResult] で補完する。
+  /// - [pdfTextResult]: `pdftotext` ベースの抽出結果。
+  /// - [geminiResult]: Gemini ベースの抽出結果（`null` の場合は [pdfTextResult] をそのまま返す）。
+  /// 戻り値: マージ後の [InvoiceCapsule]。
   static InvoiceCapsule mergeInvoices({
     required InvoiceCapsule pdfTextResult,
     required InvoiceCapsule? geminiResult,
@@ -137,6 +171,11 @@ class PdfService {
     );
   }
 
+  /// PDF ファイルから請求書情報を抽出し、不完全な場合は Gemini API で補完して返す。
+  ///
+  /// - [sourcePdf]: 解析対象の PDF ファイル。
+  /// - [amountBorder]: Gemini フォールバックを発動させる金額しきい値（既定値 `0`）。
+  /// 戻り値: 抽出・マージされた [InvoiceCapsule]。
   Future<InvoiceCapsule> ExtractInvoiceCapsule(File sourcePdf,
       {int amountBorder = 0}) async {
     // 1. まず pdftotext でテキストを抽出
@@ -161,7 +200,11 @@ class PdfService {
     return invoice;
   }
 
-  /// 金額・合計に関連する行を機械的に抽出する
+  /// 抽出テキストから金額・合計・請求等に関連する重複なしの行を抽出する。
+  ///
+  /// - [rawText]: 検索元の全文テキスト。
+  /// - [maxLines]: 返す行数の上限（既定値 `8`）。
+  /// 戻り値: 金額関連キーワードに一致した行文字列のリスト。
   static List<String> extractRelevantAmountLines(
     String rawText, {
     int maxLines = 8,
@@ -184,7 +227,11 @@ class PdfService {
     return result;
   }
 
-  /// AI を使わず、pdftotext および必要に応じて pdftoppm + tesseract で機械的に PDF を OCR する
+  /// AI を使わずに `pdftotext` および必要に応じて `pdftoppm` + `tesseract` で PDF を機械的に OCR 解析する。
+  ///
+  /// - [sourcePdf]: 解析対象の PDF ファイル。
+  /// - [enableTesseractFallback]: `pdftotext` で金額を取得できなかった場合に Tesseract OCR へフォールバックするか。
+  /// 戻り値: 解析結果と採用方式を格納した [MechanicalOcrResult]。
   Future<MechanicalOcrResult> extractInvoiceMechanical(
     File sourcePdf, {
     bool enableTesseractFallback = true,
@@ -278,6 +325,14 @@ class PdfService {
     );
   }
 
+  /// PDF を `pdftoppm` で JPG 画像へ変換し、シフト・金額の透かしを描画して保存する。
+  ///
+  /// 生成された画像パスは [invoice.invoiceImgPath] に設定される。
+  /// - [sourcePdf]: 変換元の PDF ファイル。
+  /// - [shift]: 透かしに表示するシフト情報。
+  /// - [invoice]: 透かしに表示する請求書情報およびパス設定先。
+  /// 戻り値: `invoiceImgPath` が更新された [InvoiceCapsule]。
+  /// 例外: `pdftoppm` 変換や透かし描画に失敗した場合に [Exception] をスローする。
   Future<InvoiceCapsule> processToJpgWithWatermark(
       File sourcePdf, ShiftCapsule shift, InvoiceCapsule invoice) async {
     // 4. 外部コマンド pdftoppm でJPGに変換
@@ -310,6 +365,14 @@ class PdfService {
     return invoice;
   }
 
+  /// JPG 画像の下部に担当・予約者・イベント名・金額の透かしテキストを描画し、JPG バイト列を返す。
+  ///
+  /// 必要に応じて TTF フォントのダウンロードおよび `msdf-bmfont` によるビットマップフォント生成を行う。
+  /// - [jpgFile]: 透かし描画対象の元 JPG ファイル。
+  /// - [shift]: 透かしに含めるシフト情報。
+  /// - [invoice]: 透かしに含める金額情報。
+  /// 戻り値: 透かし描画済みの JPG バイト列。
+  /// 例外: フォント生成または画像デコードに失敗した場合に [Exception] をスローする。
   Future<Uint8List> _addWatermarkToJpg(
       File jpgFile, ShiftCapsule shift, InvoiceCapsule invoice) async {
     final watermark = [
@@ -397,6 +460,10 @@ class PdfService {
     return Uint8List.fromList(img.encodeJpg(image));
   }
 
+  /// 外部コマンド `pdftotext -layout` を実行して PDF からテキストを抽出する。
+  ///
+  /// - [pdfFile]: テキスト抽出対象の PDF ファイル。
+  /// 戻り値: 抽出されたテキスト。コマンド失敗時は空文字列。
   Future<String> _extractTextWithPdfToText(File pdfFile) async {
     try {
       final result =
@@ -412,6 +479,11 @@ class PdfService {
     }
   }
 
+  /// PDF ファイルを Base64 エンコードして Gemini API へ送信し、構造化 JSON として請求書情報を抽出する。
+  ///
+  /// 複数モデル（[_geminiModels]）に対してタイムアウトや一部 HTTP エラー時のリトライを行う。
+  /// - [pdfFile]: 解析対象の PDF ファイル。
+  /// 戻り値: 抽出された [InvoiceCapsule]。API エラーや例外発生時は `null`。
   Future<InvoiceCapsule?> _extractInvoiceWithGemini(File pdfFile) async {
     try {
       final apiKey = await AssetLoader.readAsset('GEMINI_API_KEY');

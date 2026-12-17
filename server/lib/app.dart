@@ -22,6 +22,14 @@ class App {
   final FirestoreService _firestore;
   final LineNotifyService _line;
 
+  /// [App] インスタンスを生成する。
+  ///
+  /// - [_appService]: 請求書同期ワークフローを実行するサービス。
+  /// - [_rentACarWorkflow]: レンタカー予約同期ワークフロー。
+  /// - [_paymentSyncWorkflow]: 入金照合ワークフロー。
+  /// - [_drivePdfReconnectWorkflow]: Google Drive 上の PDF 再接続・再リンクワークフロー。
+  /// - [_firestore]: Firestore へのアクセスを提供するサービス。
+  /// - [_line]: LINE 通知送信を行うサービス。
   App(
     this._appService,
     this._rentACarWorkflow,
@@ -31,6 +39,9 @@ class App {
     this._line,
   );
 
+  /// 各サービスおよびワークフローを非同期で初期化し、[App] インスタンスを生成する。
+  ///
+  /// 戻り値: 初期化済みの [App] インスタンス。
   static Future<App> create() async {
     // 各サービスを非同期で初期化
     String collection = await AssetLoader.readAsset('FIRESTORE_DB_NAME');
@@ -68,11 +79,23 @@ class App {
     );
   }
 
-  // AppServiceのメソッドを呼び出す
+  /// 請求書メールの取得・PDF 解析・Firestore 登録を行う請求書同期ワークフローを実行する。
   Future<void> runInvoiceSyncWorkflow() => _appService.runInvoiceSyncWorkflow();
+
+  /// ニッポンレンタカーの予約メールを解析して Firestore とスプレッドシートへ反映するワークフローを実行する。
   Future<void> runRentACarWorkflow() => _rentACarWorkflow.run();
+
+  /// 入金お知らせメールと未払い注文を照合し、支払済み状態を更新するワークフローを実行する。
+  ///
+  /// - [mailQuery]: 検索対象の Gmail クエリ。未指定時はワークフロー既定のクエリを使用する。
   Future<void> runPaymentSyncWorkflow({String? mailQuery}) =>
       _paymentSyncWorkflow.run(mailQuery: mailQuery);
+
+  /// 指定キーのアセット値を読み込み、読み込み失敗時はフォールバック値を返す。
+  ///
+  /// - [key]: 読み込むアセットまたは環境変数のキー名。
+  /// - [fallback]: 取得に失敗した場合に返す既定値。
+  /// 戻り値: 取得した文字列、または失敗時の [fallback]。
   Future<String> _readAssetOrDefault(String key, String fallback) async {
     try {
       return await AssetLoader.readAsset(key);
@@ -81,6 +104,15 @@ class App {
     }
   }
 
+  /// Google Drive 上の PDF ファイルを再解析し、Firestore の請求書・注文データへ再接続するワークフローを実行する。
+  ///
+  /// - [folderId]: 走査対象とする Google Drive フォルダ ID。未指定時は設定値を使用する。
+  /// - [invoicesCollectionId]: 請求書を保存する Firestore コレクション ID。未指定時は設定値を使用する。
+  /// - [dryRun]: `true` の場合は書き込みを行わず検証のみを実行する。
+  /// - [generateWatermarkImage]: 透かし入り画像を生成してアップロードするかどうか。
+  /// - [markAsLineSent]: 登録済みデータに LINE 送信済みフラグを付与するかどうか。
+  /// - [verifyPdfPrices]: PDF から抽出した金額の整合性検証を行うかどうか。
+  /// 戻り値: 再接続処理の結果サマリー（[ReconnectSummary]）。
   Future<ReconnectSummary> runDrivePdfReconnectWorkflow({
     String? folderId,
     String? invoicesCollectionId,
@@ -98,6 +130,12 @@ class App {
         verifyPdfPrices: verifyPdfPrices,
       );
 
+  /// 既存の注文データと Google Drive 上の PDF 請求書を再リンクするフローを実行する。
+  ///
+  /// - [folderId]: 走査対象とする Google Drive フォルダ ID。未指定時は設定値を使用する。
+  /// - [invoicesCollectionId]: 請求書コレクションの ID。未指定時は設定値を使用する。
+  /// - [dryRun]: `true` の場合は Firestore への更新を行わず検証のみを実行する。
+  /// 戻り値: 再リンク処理の結果サマリー（[RelinkExistingOrdersSummary]）。
   Future<RelinkExistingOrdersSummary> runDriveRelinkExistingOrdersFlow({
     String? folderId,
     String? invoicesCollectionId,
@@ -109,7 +147,11 @@ class App {
         dryRun: dryRun,
       );
 
-  /// Firestore 上の未送信（isLineSent == false）の OrderCapsule をまとめて LINE 送信する
+  /// Firestore 上の未送信（`isLineSent == false`）の [OrderCapsule] をまとめて LINE 送信する。
+  ///
+  /// 注文コレクションおよび請求書コレクションから未送信レコードを取得し、
+  /// URL や背景色（`BGColor`）が未設定または不正な場合は補完したうえで通知する。
+  /// デバッグモード以外では送信成功したレコードに `isLineSent: true` および補完値を書き戻す。
   Future<void> sendUnsentOrders() async {
     try {
       final ordersCollectionId =
@@ -239,6 +281,9 @@ class App {
   }
 }
 
+/// サーバーバッチ処理のエントリーポイント。
+///
+/// [App] を初期化したのち、請求書同期・レンタカー予約同期・入金同期・未送信 LINE 通知の各ワークフローを順に実行する。
 Future<void> main() async {
   final app = await App.create();
   await app.runInvoiceSyncWorkflow();

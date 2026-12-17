@@ -15,12 +15,20 @@ class CalendarPage extends StatefulWidget {
   final Stream<List<OrderRecord>>? ordersStream;
   final Stream<int>? unmatchedCountStream;
 
+  /// カレンダー画面のウィジェットを生成する。
+  ///
+  /// - [key]: ウィジェットの識別キー。
+  /// - [ordersStream]: 注文・請求レコードのストリーム（テスト注入用、省略時は Firestore から購読）。
+  /// - [unmatchedCountStream]: 未照合入金件数のストリーム（テスト注入用、省略時は Firestore から購読）。
   const CalendarPage({
     super.key,
     this.ordersStream,
     this.unmatchedCountStream,
   });
 
+  /// このウィジェットに対応する状態オブジェクトを生成する。
+  ///
+  /// 戻り値: [_CalendarPageState] のインスタンス。
   @override
   State<CalendarPage> createState() => _CalendarPageState();
 }
@@ -51,6 +59,7 @@ class _CalendarPageState extends State<CalendarPage> {
   model.State? _statusFilter;
   String _searchQuery = '';
 
+  /// 初期日付の設定、検索リスナー登録、および Firestore ストリームの購読を開始する。
   @override
   void initState() {
     super.initState();
@@ -98,6 +107,7 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
+  /// ストリーム購読と検索用 [TextEditingController] を破棄する。
   @override
   void dispose() {
     _ordersSub?.cancel();
@@ -106,6 +116,9 @@ class _CalendarPageState extends State<CalendarPage> {
     super.dispose();
   }
 
+  /// 受信した注文・請求レコード一覧から ID マップ・日付別グループ・未払い集計を再構築して状態を更新する。
+  ///
+  /// - [records]: ストリームから受け取った最新の注文・請求レコード一覧。
   void _updateRecords(List<OrderRecord> records) {
     final byId = <String, OrderRecord>{for (final r in records) r.id: r};
     final grouped = <DateTime, List<OrderRecord>>{};
@@ -137,12 +150,23 @@ class _CalendarPageState extends State<CalendarPage> {
     });
   }
 
+  /// 指定した日時を UTC の日付（時刻 00:00:00）へ正規化する。
+  ///
+  /// - [d]: 正規化対象の日時。
+  /// 戻り値: 年月日のみを保持する UTC の [DateTime]。
   DateTime _normalizeUtc(DateTime d) => DateTime.utc(d.year, d.month, d.day);
 
+  /// 指定された日付に紐づく注文・請求レコード一覧を取得する。
+  ///
+  /// - [day]: 取得対象の日付。
+  /// 戻り値: 対象日の [OrderRecord] リスト（該当なしの場合は空リスト）。
   List<OrderRecord> _getEventsForDay(DateTime day) {
     return _groupedByDate[_normalizeUtc(day)] ?? const [];
   }
 
+  /// 現在フォーカスしている月の月初から月末までの UTC 日付範囲を返す。
+  ///
+  /// 戻り値: フォーカス月の開始日と終了日を持つ [DateRangeUtc]。
   DateRangeUtc _focusedMonthRange() {
     return DateRangeUtc(
       start: DateTime.utc(_focusedDay.year, _focusedDay.month, 1),
@@ -150,6 +174,9 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
+  /// 現在フォーカスしている月の請求合計金額を集計して返す。
+  ///
+  /// 戻り値: フォーカス月の請求合計額（円）。
   int _focusedMonthBilledTotal() {
     final range = _focusedMonthRange();
     final summary = aggregateEventBilling(
@@ -161,6 +188,9 @@ class _CalendarPageState extends State<CalendarPage> {
     return summary.totalAmount;
   }
 
+  /// 現在フォーカスしている月に該当するレコードを抽出し、有効日付の降順で返す。
+  ///
+  /// 戻り値: フォーカス月に属する [OrderRecord] の降順リスト。
   List<OrderRecord> _recordsForCurrentMonth() {
     final list = _allRecords.where((rec) {
       final d = extractEffectiveDate(rec);
@@ -179,6 +209,10 @@ class _CalendarPageState extends State<CalendarPage> {
     return list;
   }
 
+  /// トラック予約レコードの金額が未設定の場合、紐づく請求書からレンタカー金額を算出して表示用の上書き金額を返す。
+  ///
+  /// - [rec]: 表示金額を判定する注文レコード。
+  /// 戻り値: 上書き表示すべきレンタカー金額（円）。上書き不要な場合は `null`。
   int? _resolveDisplayOverrideAmount(OrderRecord rec) {
     if (!rec.capsule.isTruckReservation) return null;
     if (extractOrderAmount(rec) > 0) return null;
@@ -188,6 +222,9 @@ class _CalendarPageState extends State<CalendarPage> {
     return breakdown.rentacarAmount > 0 ? breakdown.rentacarAmount : null;
   }
 
+  /// 重複請求を除外したうえで未払い状態のレコードを抽出し、有効日付の降順で返す。
+  ///
+  /// 戻り値: 未払い状態の [OrderRecord] リスト。
   List<OrderRecord> _unpaidRecords() {
     final list = deduplicateBilledRecords(_allRecords)
         .where((rec) => rec.capsule.state == model.State.unpaid)
@@ -203,6 +240,9 @@ class _CalendarPageState extends State<CalendarPage> {
     return list;
   }
 
+  /// 現在の表示モード・ステータスフィルター・検索クエリを適用した表示対象のレコード一覧を返す。
+  ///
+  /// 戻り値: 絞り込み後の [OrderRecord] リスト。
   List<OrderRecord> _filteredDisplayRecords() {
     final List<OrderRecord> base;
     switch (_viewMode) {
@@ -239,10 +279,14 @@ class _CalendarPageState extends State<CalendarPage> {
     }).toList();
   }
 
+  /// 選択中の日付（未選択時はフォーカス日）を ISO 形式（YYYY-MM-DD）で返す。
+  ///
+  /// 戻り値: ISO 形式の日付文字列。
   String _selectedDateIso() {
     return formatDateIso(_selectedDay ?? _focusedDay);
   }
 
+  /// フォーカス中の月の期間を指定してイベント別請求集計画面へ遷移する。
   void _openFocusedMonthBilling() {
     final range = _focusedMonthRange();
     final start = formatDateIso(range.start!);
@@ -250,6 +294,9 @@ class _CalendarPageState extends State<CalendarPage> {
     context.push('/event-billing?start=$start&end=$end');
   }
 
+  /// 現在のカレンダー表示形式に応じてフォーカス日を前後へ移動する。
+  ///
+  /// - [delta]: 移動量（正の値で未来方向、負の値で過去方向）。
   void _shiftCalendarPage(int delta) {
     DateTime next;
     switch (_calendarFormat) {
@@ -270,6 +317,7 @@ class _CalendarPageState extends State<CalendarPage> {
     });
   }
 
+  /// カレンダーのフォーカス日・選択日を本日に戻し、表示モードを選択日表示へ切り替える。
   void _jumpToToday() {
     final now = DateTime.now();
     final today = DateTime.utc(now.year, now.month, now.day);
@@ -280,6 +328,7 @@ class _CalendarPageState extends State<CalendarPage> {
     });
   }
 
+  /// 請求書アップロード・予約追加・通帳照合などの操作を選択するボトムシートを表示する。
   Future<void> _showCreateActionSheet() async {
     final dateStr = _selectedDateIso();
     await showModalBottomSheet<void>(
@@ -367,6 +416,10 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
+  /// 画面幅に応じてデスクトップまたはモバイルレイアウトのカレンダー画面を構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// 戻り値: 構築された画面の [Widget]。
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
@@ -392,6 +445,10 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
+  /// デスクトップ／モバイル表示に応じた [AppBar] を構築する。
+  ///
+  /// - [isDesktop]: デスクトップ幅で表示するかどうか。
+  /// 戻り値: 構築された [PreferredSizeWidget]。
   PreferredSizeWidget _buildAppBar(bool isDesktop) {
     if (isDesktop) {
       return AppBar(
@@ -533,6 +590,9 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
+  /// モバイル向けの縦スクロールレイアウト本体を構築する。
+  ///
+  /// 戻り値: KPI・クイックアクション・カレンダー・予定一覧を含む [Widget]。
   Widget _buildMobileBody() {
     final monthTotal = _focusedMonthBilledTotal();
     final filtered = _filteredDisplayRecords();
@@ -625,6 +685,9 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
+  /// デスクトップ向けの 2 カラムレイアウト本体を構築する。
+  ///
+  /// 戻り値: 上部 KPI カード、左カレンダー領域、右予定一覧領域を含む [Widget]。
   Widget _buildDesktopBody() {
     final monthTotal = _focusedMonthBilledTotal();
     final filtered = _filteredDisplayRecords();
@@ -753,6 +816,9 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
+  /// デスクトップ版のカレンダー下部に表示するクイック登録カードを構築する。
+  ///
+  /// 戻り値: 各種登録画面へのボタンをまとめた [Widget]。
   Widget _buildDesktopQuickActionsCard() {
     final dateStr = _selectedDateIso();
     return Card(
@@ -810,6 +876,10 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
+  /// ナビゲーションヘッダー・[TableCalendar]・状態凡例を含むカレンダーカードを構築する。
+  ///
+  /// - [isCompact]: モバイル向けのコンパクトな余白・行高を使用するかどうか。
+  /// 戻り値: カレンダーカードの [Widget]。
   Widget _buildCalendarCard({required bool isCompact}) {
     return Card(
       elevation: 0,
@@ -1011,6 +1081,10 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
+  /// [CalendarFormat] に対応する短縮表示ラベルを返す。
+  ///
+  /// - [format]: カレンダーの表示形式。
+  /// 戻り値: `'月'`、`'2週'`、または `'週'` のラベル文字列。
   String _calendarFormatLabel(CalendarFormat format) {
     switch (format) {
       case CalendarFormat.month:
@@ -1022,6 +1096,10 @@ class _CalendarPageState extends State<CalendarPage> {
     }
   }
 
+  /// 表示モード切替・検索フィールド・ステータスフィルター群を構築する。
+  ///
+  /// - [isDesktop]: デスクトップ幅で表示するかどうか。
+  /// 戻り値: 一覧操作コントロールの [Widget]。
   Widget _buildOrdersControls({required bool isDesktop}) {
     final dayCount = _getEventsForDay(_selectedDay ?? _focusedDay).length;
     final monthCount = _recordsForCurrentMonth().length;
@@ -1159,6 +1237,11 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
+  /// 指定した状態フィルター用の [ChoiceChip] を構築する。
+  ///
+  /// - [state]: 絞り込み対象の状態（`null` はすべて表示）。
+  /// - [label]: チップに表示するラベル文字列。
+  /// 戻り値: ステータス絞り込み用の [Widget]。
   Widget _statusFilterChip(model.State? state, String label) {
     final selected = _statusFilter == state;
     return ChoiceChip(
@@ -1171,6 +1254,10 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
+  /// 予定・請求一覧セクションのタイトルと予約追加ボタンを含むヘッダーを構築する。
+  ///
+  /// - [count]: 表示中のレコード件数。
+  /// 戻り値: セクションヘッダーの [Widget]。
   Widget _buildOrdersSectionHeader(int count) {
     final String title;
     switch (_viewMode) {
@@ -1211,6 +1298,9 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
+  /// 表示対象の予定・請求が存在しない場合の空状態カードを構築する。
+  ///
+  /// 戻り値: 絞り込み解除または予約追加ボタンを備えた空状態 [Widget]。
   Widget _buildOrdersEmptyState() {
     final dateStr = _selectedDateIso();
     return Card(
@@ -1280,6 +1370,14 @@ class _KpiTileCard extends StatelessWidget {
   final IconData icon;
   final VoidCallback? onTap;
 
+  /// KPI 指標を表示するタイルカードを生成する。
+  ///
+  /// - [label]: 指標のタイトル。
+  /// - [value]: 強調表示するメインの値。
+  /// - [subLabel]: 補足説明やアクション案内テキスト。
+  /// - [accentColor]: アイコン・値・枠線のアクセントカラー。
+  /// - [icon]: ラベル横に表示するアイコン。
+  /// - [onTap]: カードタップ時のコールバック。
   const _KpiTileCard({
     required this.label,
     required this.value,
@@ -1289,6 +1387,10 @@ class _KpiTileCard extends StatelessWidget {
     this.onTap,
   });
 
+  /// KPI タイルカードの UI を構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// 戻り値: 構築されたカード [Widget]。
   @override
   Widget build(BuildContext context) {
     return Card(
@@ -1363,6 +1465,12 @@ class _QuickActionPill extends StatelessWidget {
   final Color color;
   final VoidCallback onTap;
 
+  /// モバイル向けのクイックアクション用ピル型ボタンを生成する。
+  ///
+  /// - [icon]: ボタン左側に表示するアイコン。
+  /// - [label]: ボタンのラベル文字列。
+  /// - [color]: アイコン・テキスト・枠線のテーマカラー。
+  /// - [onTap]: タップ時のコールバック。
   const _QuickActionPill({
     required this.icon,
     required this.label,
@@ -1370,6 +1478,10 @@ class _QuickActionPill extends StatelessWidget {
     required this.onTap,
   });
 
+  /// ピル型クイックアクションボタンの UI を構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// 戻り値: 構築されたボタン [Widget]。
   @override
   Widget build(BuildContext context) {
     return Material(
@@ -1408,8 +1520,16 @@ class _LegendDot extends StatelessWidget {
   final String label;
   final Color color;
 
+  /// カレンダーの状態色凡例ドットを生成する。
+  ///
+  /// - [label]: 状態の名称ラベル。
+  /// - [color]: 状態を表すドットの色。
   const _LegendDot({required this.label, required this.color});
 
+  /// 凡例ドットとラベルの横並び UI を構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// 戻り値: 構築された凡例 [Widget]。
   @override
   Widget build(BuildContext context) {
     return Row(
@@ -1441,6 +1561,13 @@ class _SheetActionTile extends StatelessWidget {
   final String subtitle;
   final VoidCallback onTap;
 
+  /// アクションシート内の項目タイルを生成する。
+  ///
+  /// - [icon]: 先頭に表示するアイコン。
+  /// - [iconColor]: アイコンおよび背景バッジの色。
+  /// - [title]: 操作のタイトル。
+  /// - [subtitle]: 操作の補足説明。
+  /// - [onTap]: 項目タップ時のコールバック。
   const _SheetActionTile({
     required this.icon,
     required this.iconColor,
@@ -1449,6 +1576,10 @@ class _SheetActionTile extends StatelessWidget {
     required this.onTap,
   });
 
+  /// アクションシート用 [ListTile] の UI を構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// 戻り値: 構築されたタイル [Widget]。
   @override
   Widget build(BuildContext context) {
     return ListTile(

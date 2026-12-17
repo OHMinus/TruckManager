@@ -3,6 +3,7 @@ import 'package:test/test.dart';
 import 'package:shared/capsules.dart';
 import 'package:truck_manager/payment_sync_workflow.dart';
 
+/// 入金同期ワークフローのデータモデルおよびマッチング補助ロジックの単体テストを実行する。
 void main() {
   group('DepositRecord', () {
     test('normalizes Japanese date and comma-separated amount', () {

@@ -4,7 +4,14 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 class WatermarkService {
-  /// 画像バイト列に説明テキストのウォーターマークを描画して PNG バイト列として返す
+  /// 画像バイト列の右下に説明テキストのウォーターマークを描画して PNG バイト列として返す。
+  ///
+  /// [lines] に空でない行が存在しない場合は元の [imageBytes] をそのまま返す。
+  ///
+  /// - [imageBytes]: ウォーターマークを重畳する元画像のバイト列。
+  /// - [lines]: ウォーターマークとして描画するテキスト行のリスト。
+  ///
+  /// 戻り値: ウォーターマーク描画後の PNG 画像バイト列。エンコード失敗時は元画像バイト列。
   Future<Uint8List> addWatermark({
     required Uint8List imageBytes,
     required List<String> lines,
@@ -94,7 +101,13 @@ class WatermarkService {
     return byteData.buffer.asUint8List();
   }
 
-  /// 正規化座標 [0..1] で画像を切り抜き、PNG バイト列として返す
+  /// 正規化座標（`0.0`〜`1.0`）で画像を切り抜き、PNG バイト列として返す。
+  ///
+  /// - [imageBytes]: 切り抜き対象となる元画像のバイト列。
+  /// - [normalizedRect]: 元画像に対する `0.0`〜`1.0` の正規化切り抜き矩形。
+  /// - [maxWidth]: 出力画像の最大幅（ピクセル）。指定幅を超える場合は縦横比を維持して縮小する。
+  ///
+  /// 戻り値: 切り抜き・リサイズ後の PNG 画像バイト列。エンコード失敗時は元画像バイト列。
   Future<Uint8List> cropImage({
     required Uint8List imageBytes,
     required Rect normalizedRect,
@@ -157,7 +170,14 @@ class WatermarkService {
     }
   }
 
-  /// 必要に応じて切り抜き・リサイズした画像の下部に、領収書情報フッターを付けて PNG で返す
+  /// 必要に応じて切り抜き・リサイズした画像の下部に、領収書情報フッターを付けて PNG バイト列で返す。
+  ///
+  /// - [imageBytes]: 元画像のバイト列。
+  /// - [lines]: 画像下部のフッター領域に描画するテキスト行のリスト。
+  /// - [normalizedCropRect]: 切り抜きを行う場合の正規化矩形（`null` の場合は画像全体を使用）。
+  /// - [maxWidth]: 出力画像の最大幅（ピクセル、既定値は `1000`）。
+  ///
+  /// 戻り値: フッターを合成した PNG 画像バイト列。描画行が空の場合はベース画像バイト列。
   Future<Uint8List> buildReceiptImage({
     required Uint8List imageBytes,
     required List<String> lines,

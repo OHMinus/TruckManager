@@ -18,11 +18,20 @@ class _FakePdfService extends Fake implements PdfService {
   final InvoiceCapsule extractedInvoice;
   final String tmpDir;
 
+  /// 抽出結果テンプレートと一時ディレクトリを指定してフェイク PDF サービスを初期化する。
+  ///
+  /// - [extractedInvoice]: 抽出結果として返すテンプレート [InvoiceCapsule]。
+  /// - [tmpDir]: ダミーの透かし画像を書き出す一時ディレクトリパス。
   _FakePdfService({
     required this.extractedInvoice,
     required this.tmpDir,
   });
 
+  /// テンプレートの [InvoiceCapsule] を複製して返すテスト用スタブ。
+  ///
+  /// - [sourcePdf]: 読み込み元のPDFファイル（フェイクでは未使用）。
+  /// - [amountBorder]: 金額の閾値（フェイクでは未使用）。
+  /// 戻り値: [extractedInvoice] を複製した [InvoiceCapsule]。
   @override
   Future<InvoiceCapsule> ExtractInvoiceCapsule(
     File sourcePdf, {
@@ -39,6 +48,12 @@ class _FakePdfService extends Fake implements PdfService {
     );
   }
 
+  /// ダミーの透かし入りJPEGファイルを書き出し、画像パスを設定した請求書を返す。
+  ///
+  /// - [sourcePdf]: 元のPDFファイル。
+  /// - [shift]: 透かしに使用するシフト情報。
+  /// - [invoice]: 画像パスを設定する対象の [InvoiceCapsule]。
+  /// 戻り値: `invoiceImgPath` を設定した [InvoiceCapsule]。
   @override
   Future<InvoiceCapsule> processToJpgWithWatermark(
     File sourcePdf,
@@ -55,6 +70,11 @@ class _FakePdfService extends Fake implements PdfService {
 class _FakeGDriveService extends Fake implements GDriveService {
   final List<String> uploadedNames = [];
 
+  /// アップロードされたファイル名を記録し、ダミーの Google Drive URL を返す。
+  ///
+  /// - [name]: アップロードするファイル名。
+  /// - [file]: アップロード対象のファイル。
+  /// 戻り値: ファイル名を含むダミーの Google Drive URL。
   @override
   Future<String> uploadFile({
     required String name,
@@ -69,8 +89,16 @@ class _FakeFirestoreService extends FirestoreService {
   final Map<String, Map<String, Map<String, dynamic>>> store;
   final List<Map<String, dynamic>> savedWrites = [];
 
+  /// インメモリのドキュメントマップを指定してフェイク Firestore サービスを初期化する。
+  ///
+  /// - [store]: コレクションIDをキーとするテスト用ドキュメントストア。
   _FakeFirestoreService(this.store) : super(null, 'test-project', '(default)');
 
+  /// 指定されたコレクションとドキュメントIDに一致するドキュメントを取得する。
+  ///
+  /// - [collectionId]: コレクションID。
+  /// - [docId]: ドキュメントID。
+  /// 戻り値: 存在する場合はドキュメントのコピー、存在しない場合は `null`。
   @override
   Future<Map<String, dynamic>?> getDocument({
     required String collectionId,
@@ -80,6 +108,12 @@ class _FakeFirestoreService extends FirestoreService {
     return doc == null ? null : Map<String, dynamic>.from(doc);
   }
 
+  /// フィールド等値フィルタに一致するドキュメントをインメモリストアから検索する。
+  ///
+  /// - [collectionId]: 検索対象のコレクションID。
+  /// - [filter]: フィールド等値フィルタ。
+  /// - [limit]: 取得件数の上限。
+  /// 戻り値: 条件に一致したドキュメントのマップリスト。
   @override
   Future<List<Map<String, dynamic>>> queryDocuments({
     required String collectionId,
@@ -107,6 +141,12 @@ class _FakeFirestoreService extends FirestoreService {
     return matched;
   }
 
+  /// ドキュメントをインメモリストアにマージ保存し、書き込み履歴を記録する。
+  ///
+  /// - [collectionId]: 保存先のコレクションID。
+  /// - [docId]: 保存先のドキュメントID。
+  /// - [data]: 保存するフィールドデータ。
+  /// - [fieldsToDelete]: 削除対象フィールド名一覧（フェイクでは未使用）。
   @override
   Future<void> saveDocument({
     required String collectionId,
@@ -131,33 +171,63 @@ class _FakeGmailService implements GmailService {
   final Map<String, String?> senderById;
   final List<String> markedAsRead = [];
 
+  /// テスト用メール一覧・詳細・送信者マップを指定してフェイク Gmail サービスを初期化する。
+  ///
+  /// - [messages]: 検索結果として返すメール一覧。
+  /// - [detailsById]: メッセージIDをキーとするメール詳細マップ。
+  /// - [senderById]: メッセージIDをキーとする元送信者メールアドレスマップ。
   _FakeGmailService({
     required this.messages,
     this.detailsById = const {},
     this.senderById = const {},
   });
 
+  /// Gmail サービスの初期化を模擬する（何もしない）。
   @override
   Future<void> initialize() async {}
 
+  /// 事前に設定されたメール一覧を返す。
+  ///
+  /// - [query]: 検索クエリ（フェイクでは未使用）。
+  /// 戻り値: フェイクに設定された [gmail.Message] のリスト。
   @override
   Future<List<gmail.Message>> fetchMessageList(String query) async => messages;
 
+  /// 指定されたメッセージIDのメール詳細を返す。
+  ///
+  /// - [id]: メッセージID。
+  /// 戻り値: 対応する [gmail.Message] 詳細。
   @override
   Future<gmail.Message> getMessageDetails(String id) async => detailsById[id]!;
 
+  /// ダミーの PDF ヘッダバイト列を添付ファイルデータとして返す。
+  ///
+  /// - [messageId]: メッセージID。
+  /// - [attachmentId]: 添付ファイルID。
+  /// 戻り値: `%PDF` を表すダミーバイト列。
   @override
   Future<List<int>> fetchAttachment(String messageId, String attachmentId) async =>
       [0x25, 0x50, 0x44, 0x46];
 
+  /// 既読化されたメッセージIDを記録する。
+  ///
+  /// - [id]: 既読にするメッセージID。
   @override
   Future<void> markAsRead(String id) async {
     markedAsRead.add(id);
   }
 
+  /// 指定されたメッセージIDに対応する元送信者メールアドレスを返す。
+  ///
+  /// - [id]: メッセージID。
+  /// 戻り値: 登録済みの送信者メールアドレス、未登録の場合は `null`。
   @override
   Future<String?> GetOriginalSender(String id) async => senderById[id];
 
+  /// メールのプレーンテキスト本文として空文字列を返す。
+  ///
+  /// - [message]: 対象のメールメッセージ。
+  /// 戻り値: 空文字列 `''`。
   @override
   String? getPlainTextBody(gmail.Message message) => '';
 }
@@ -165,8 +235,15 @@ class _FakeGmailService implements GmailService {
 class _FakeSpreadSheetService extends Fake implements SpreadSheetService {
   final Map<String, ShiftCapsule> shiftsByDate;
 
+  /// 日付文字列をキーとするシフトマップを指定してフェイクを初期化する。
+  ///
+  /// - [shiftsByDate]: `'YYYY-MM-DD'` 形式の日付をキーとする [ShiftCapsule] マップ。
   _FakeSpreadSheetService(this.shiftsByDate);
 
+  /// 指定された日付に対応するトラックシフトデータを返す。
+  ///
+  /// - [date]: 検索対象の日付。
+  /// 戻り値: 該当する [ShiftCapsule]、存在しない場合は `null`。
   @override
   Future<ShiftCapsule?> retriveTruckData(DateTime date) async {
     final key =
@@ -175,6 +252,11 @@ class _FakeSpreadSheetService extends Fake implements SpreadSheetService {
   }
 }
 
+/// PDF 添付ファイルを持つテスト用の [gmail.Message] を生成する。
+///
+/// - [id]: メッセージID。
+/// - [filename]: 添付PDFのファイル名。
+/// 戻り値: PDF 添付パートを含む [gmail.Message]。
 gmail.Message _makePdfEmail(String id, String filename) {
   return gmail.Message()
     ..id = id
@@ -187,6 +269,7 @@ gmail.Message _makePdfEmail(String id, String filename) {
       ]);
 }
 
+/// [AppService.runInvoiceSyncWorkflow] の単体テストを実行する。
 void main() {
   late Directory tempDir;
 

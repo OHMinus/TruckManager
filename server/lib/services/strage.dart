@@ -1,10 +1,14 @@
 import 'dart:io' as io;
 
 abstract class StorageService {
-  /// 認証情報の初期化
+  /// ストレージサービスの認証情報と API クライアントを初期化する。
   Future<void> initialize();
 
-  /// ファイルをアップロードして公開（またはアクセス可能）URLを返す
+  /// ローカルファイルをストレージへアップロードし、公開またはアクセス可能な URL を返す。
+  ///
+  /// - [name]: アップロード先でのファイル名・オブジェクト名。
+  /// - [file]: アップロード対象のローカルファイル。
+  /// 戻り値: アップロードされたファイルのアクセス用 URL。
   Future<String> uploadFile({
     required String name,
     required io.File file,

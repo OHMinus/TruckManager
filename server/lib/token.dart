@@ -2,6 +2,10 @@ import 'dart:io';
 import 'package:googleapis_auth/auth_io.dart';
 import 'package:truck_manager/services/asset_loader.dart';
 
+/// Google OAuth 2.0 のユーザー同意フローを実行し、リフレッシュトークンを取得・表示する CLI エントリーポイント。
+///
+/// Gmail・Drive・Sheets・Firestore 等の必要スコープでローカルリダイレクト認証を行い、
+/// 取得したリフレッシュトークンを標準出力へ出力する。
 void main() async {
   final clientId = await AssetLoader.readAsset("OAUTH_ID");
   final clientSecret = await AssetLoader.readAsset("OAUTH_SECRET");

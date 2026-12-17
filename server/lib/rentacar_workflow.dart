@@ -16,8 +16,18 @@ class RentACarWorkflow {
   final FirestoreService _firestore;
   final SpreadSheetService _spreadsheet;
 
+  /// [RentACarWorkflow] インスタンスを生成する。
+  ///
+  /// - [_gmail]: レンタカー予約メールを取得・既読化する Gmail サービス。
+  /// - [_firestore]: 予約データの検索・保存を行う Firestore サービス。
+  /// - [_spreadsheet]: シフト情報の取得および予約者名の書き戻しを行うスプレッドシートサービス。
   RentACarWorkflow(this._gmail, this._firestore, this._spreadsheet);
 
+  /// ニッポンレンタカーの未読予約メールを処理し、Firestore とスプレッドシートへ反映するワークフローを実行する。
+  ///
+  /// 予約メール本文から予約番号・出発日時・店舗・クラス等を抽出し、
+  /// 既存ドキュメントの復元、シフト情報との紐づけ、予約者名の更新および背景色設定を行ったうえで Firestore へ保存する。
+  /// デバッグモード以外では処理成功後にメールを既読にする。
   Future<void> run() async {
     print('Rent-a-car workflow started.');
     final baseUrl = await AssetLoader.readAsset("BASE_URL");
@@ -242,6 +252,10 @@ class RentACarWorkflow {
     }
   }
 
+  /// レンタカー予約メールの本文を解析し、予約情報をキー・バリュー形式で抽出する。
+  ///
+  /// - [body]: 予約メールのプレーンテキスト本文。
+  /// 戻り値: `ステータス`・`予約番号`・`お名前`・`出発日時`・`返却日時`・`出発店舗`・`クラス` を格納したマップ。
   Future<Map<String, String>> _parseEmailBody(String body) async{
     final Map<String, String> result = {};
 
@@ -267,6 +281,11 @@ class RentACarWorkflow {
     return result;
   }
 
+  /// 正規表現の最初のキャプチャグループに一致した文字列をトリムして返す。
+  ///
+  /// - [text]: 検索対象のテキスト。
+  /// - [regex]: キャプチャグループを含む正規表現。
+  /// 戻り値: 抽出・トリムされた文字列。一致しない場合は `'不明'`。
   String _extractMatch(String text, RegExp regex) {
     final match = regex.firstMatch(text);
     return match?.group(1)?.trim() ?? '不明';

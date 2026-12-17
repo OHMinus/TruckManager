@@ -18,17 +18,28 @@ class _PassbookRowItem {
   String matchReason;
   bool isManualLink;
 
+  /// 通帳明細 1 行分の表示・照合状態オブジェクトを生成する。
+  ///
+  /// - [entry]: 読み取りまたは手動入力された通帳明細データ。
+  /// - [selectedOrderIds]: 初期選択する連携先オーダー ID の一覧。
   _PassbookRowItem({
     required this.entry,
     List<String>? selectedOrderIds,
   }) : dbDuplicates = const [], hasInImageDuplicate = false, skipAsDuplicate = false, matchReason = '', isManualLink = false, selectedOrderIds = List<String>.from(selectedOrderIds ?? const []);
 
+  /// 既存 DB または同一画像内に重複候補が存在するかどうかを返す。
   bool get hasAnyDuplicate => dbDuplicates.isNotEmpty || hasInImageDuplicate;
 }
 
 class PassbookUploaderPage extends StatefulWidget {
+  /// 通帳データ読み取り・照合画面を生成する。
+  ///
+  /// - [key]: ウィジェットキー。
   const PassbookUploaderPage({super.key});
 
+  /// このウィジェットの状態オブジェクトを生成する。
+  ///
+  /// 戻り値: [_PassbookUploaderPageState] のインスタンス。
   @override
   State<PassbookUploaderPage> createState() => _PassbookUploaderPageState();
 }
@@ -50,12 +61,14 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
   Map<String, List<Map<String, dynamic>>> _existingPaymentKeys = {};
   List<_PassbookRowItem> _rows = [];
 
+  /// 画面初期化時に照合用の注文一覧と既存入金キーを読み込む。
   @override
   void initState() {
     super.initState();
     _loadReferenceData();
   }
 
+  /// 照合対象の全注文データおよび既存の入金記録キーを Firestore から並列取得する。
   Future<void> _loadReferenceData() async {
     final results = await Future.wait([
       _firestoreService.getAllOrdersForMatching(),
@@ -70,6 +83,9 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
     _refreshDuplicateFlags();
   }
 
+  /// 指定された取得元から通帳画像を選択し、バイト列を読み込む。
+  ///
+  /// - [source]: 画像の取得元（ギャラリーまたはカメラ）。
   Future<void> _pickImage(ImageSource source) async {
     try {
       final XFile? image = await _picker.pickImage(
@@ -93,6 +109,7 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
     }
   }
 
+  /// 選択中の通帳画像を AI で解析し、重複判定と自動照合を実行する。
   Future<void> _analyzePassbook() async {
     if (_selectedImage == null) return;
 
@@ -147,6 +164,9 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
     }
   }
 
+  /// 各明細行について既存 DB および画像内での重複フラグを再評価する。
+  ///
+  /// - [autoSetSkipOnDbDuplicate]: `true` の場合、DB 重複がある行を自動的にスキップ対象にする。
   void _refreshDuplicateFlags({bool autoSetSkipOnDbDuplicate = false}) {
     final Map<String, int> inImageCounts = {};
     for (final row in _rows) {
@@ -168,6 +188,7 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
     });
   }
 
+  /// 未払いの注文一覧と通帳明細を AI で 1 対 1 に自動照合し、高信頼の候補を割り当てる。
   Future<void> _runAutoMatch() async {
     final unpaidOrders = _allOrders
         .where((o) => o.capsule.state == model.State.unpaid)
@@ -253,6 +274,9 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
     });
   }
 
+  /// 指定行の連携先オーダーを手動で選択するダイアログを表示し、結果を反映する。
+  ///
+  /// - [rowIndex]: 対象の明細行インデックス。
   Future<void> _selectOrderManually(int rowIndex) async {
     final row = _rows[rowIndex];
 
@@ -388,6 +412,9 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
     });
   }
 
+  /// 通帳明細の新規追加または既存行の編集ダイアログを表示し、リストへ反映する。
+  ///
+  /// - [editIndex]: 編集対象の行インデックス。新規追加時は `null`。
   Future<void> _editOrAddEntry({int? editIndex}) async {
     final existing = editIndex != null ? _rows[editIndex].entry : null;
     final dateCtrl = TextEditingController(
@@ -496,6 +523,7 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
     _refreshDuplicateFlags();
   }
 
+  /// 確認済みの全明細を Firestore へ一括反映し、必要に応じて通帳画像を Google Drive へ保存する。
   Future<void> _commitAll() async {
     if (_rows.isEmpty) return;
 
@@ -616,6 +644,10 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
     }
   }
 
+  /// 通帳データ読み取り・照合画面のウィジェットツリーを構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// 戻り値: 画面全体を表す [Widget]。
   @override
   Widget build(BuildContext context) {
     final busy = _isAnalyzing || _isSaving;
@@ -685,6 +717,10 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
     );
   }
 
+  /// 通帳画像の選択・プレビュー・AI 解析ボタンを含むカードを構築する。
+  ///
+  /// - [busy]: 解析または保存処理の実行中かどうか。
+  /// 戻り値: 画像選択カードの [Widget]。
   Widget _buildImageCard(bool busy) {
     return Card(
       elevation: 2,
@@ -752,6 +788,10 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
     );
   }
 
+  /// 読み取った通帳明細の一覧および手動追加ボタンを含むセクションを構築する。
+  ///
+  /// - [busy]: 解析または保存処理の実行中かどうか。
+  /// 戻り値: 明細一覧カードの [Widget]。
   Widget _buildEntriesSection(bool busy) {
     return Card(
       elevation: 2,
@@ -795,6 +835,11 @@ class _PassbookUploaderPageState extends State<PassbookUploaderPage> {
     );
   }
 
+  /// 通帳明細 1 行分の詳細・重複判断・連携先選択カードを構築する。
+  ///
+  /// - [index]: 表示対象の明細行インデックス。
+  /// - [busy]: 解析または保存処理の実行中かどうか。
+  /// 戻り値: 明細行カードの [Widget]。
   Widget _buildRowCard(int index, bool busy) {
     final row = _rows[index];
     final linkedRecords = _allOrders

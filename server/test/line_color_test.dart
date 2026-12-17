@@ -11,8 +11,16 @@ import 'package:truck_manager/services/line.dart';
 class _FakeFirestoreService extends FirestoreService {
   final Map<String, Map<String, Map<String, dynamic>>> store;
 
+  /// インメモリのドキュメントマップを指定してフェイク Firestore サービスを初期化する。
+  ///
+  /// - [store]: コレクションIDをキーとするテスト用ドキュメントストア。
   _FakeFirestoreService(this.store) : super(null, 'test-project', '(default)');
 
+  /// 指定されたコレクションとドキュメントIDに一致するドキュメントを取得する。
+  ///
+  /// - [collectionId]: コレクションID。
+  /// - [docId]: ドキュメントID。
+  /// 戻り値: 該当ドキュメントのマップ、存在しない場合は `null`。
   @override
   Future<Map<String, dynamic>?> getDocument({
     required String collectionId,
@@ -21,6 +29,12 @@ class _FakeFirestoreService extends FirestoreService {
     return store[collectionId]?[docId];
   }
 
+  /// 文字列フィールド等値フィルタに一致するドキュメントをインメモリストアから検索する。
+  ///
+  /// - [collectionId]: 検索対象のコレクションID。
+  /// - [filter]: フィールド等値フィルタ。
+  /// - [limit]: 取得件数の上限。
+  /// 戻り値: 条件に一致したドキュメントのマップリスト。
   @override
   Future<List<Map<String, dynamic>>> queryDocuments({
     required String collectionId,
@@ -39,6 +53,7 @@ class _FakeFirestoreService extends FirestoreService {
   }
 }
 
+/// LINE 通知の正規化・バブル生成および色解決ロジックの単体テストを実行する。
 void main() {
   group('LineNotifyService.normalizeBackgroundColor', () {
     test('returns fallback for empty, whitespace, or invalid hex values', () {

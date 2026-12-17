@@ -9,12 +9,25 @@ class _InMemoryLocalStorageBackend implements LocalCacheStorageBackend {
   final Map<String, String> store = {};
   bool throwOnSet = false;
 
+  /// このインメモリバックエンドが利用可能かどうかを返す。
+  ///
+  /// 戻り値: 常に `true`。
   @override
   bool get isSupported => true;
 
+  /// 指定されたキーに対応する保存済み文字列を取得する。
+  ///
+  /// - [key]: 取得対象のストレージキー。
+  /// 戻り値: 値が存在する場合はその文字列、存在しない場合は `null`。
   @override
   String? getItem(String key) => store[key];
 
+  /// 指定されたキーに文字列値を保存する。
+  ///
+  /// - [key]: 保存先のストレージキー。
+  /// - [value]: 保存する文字列値。
+  /// 戻り値: 保存に成功した場合は `true`。
+  /// 例外: [throwOnSet] が `true` の場合に容量超過を模擬した [Exception] をスローする。
   @override
   bool setItem(String key, String value) {
     if (throwOnSet) {
@@ -24,12 +37,21 @@ class _InMemoryLocalStorageBackend implements LocalCacheStorageBackend {
     return true;
   }
 
+  /// 指定されたキーのデータをストレージから削除する。
+  ///
+  /// - [key]: 削除対象のストレージキー。
   @override
   void removeItem(String key) {
     store.remove(key);
   }
 }
 
+/// テスト用のサンプル [OrderRecord] を生成する。
+///
+/// - [id]: ドキュメントID。
+/// - [capsuleType]: カプセル種別（`'truck'` または `'invoice'`）。
+/// - [extraRaw]: 生データマップに追加する任意フィールド。
+/// 戻り値: サンプルデータを持つ [OrderRecord]。
 OrderRecord _sampleOrder({
   required String id,
   String capsuleType = 'truck',
@@ -56,6 +78,7 @@ OrderRecord _sampleOrder({
   );
 }
 
+/// ローカルキャッシュ永続化と復元・無効化処理の単体テストを実行する。
 void main() {
   late _InMemoryLocalStorageBackend backend;
 

@@ -30,6 +30,22 @@ class OrderCapsule {
   List<String> relatedInvoiceIds;
   String capsuleType;
 
+  /// [OrderCapsule] インスタンスを生成する。
+  ///
+  /// - [state]: 注文の現在ステータス。
+  /// - [percentage]: 進捗率の文字列表現。
+  /// - [date]: 対象日付の文字列。
+  /// - [price]: 金額の文字列表現。
+  /// - [objectName]: 案件名または請求対象名。
+  /// - [lastUpdated]: 最終更新日時。
+  /// - [BGColor]: カード背景色の 16 進カラーコード。
+  /// - [url]: 関連ファイルやページの URL。
+  /// - [id]: ドキュメント識別子。
+  /// - [reserver]: 予約者・登録者名。
+  /// - [isLineSent]: LINE 通知送信済みかどうか。
+  /// - [parentOrderId]: 親となる注文 ID。
+  /// - [relatedInvoiceIds]: 関連する請求書 ID の一覧。
+  /// - [capsuleType]: カプセル種別（`'truck'` または `'invoice'`）。
   OrderCapsule(
       {this.state = State.unknown,
       this.percentage = '',
@@ -47,9 +63,15 @@ class OrderCapsule {
       this.capsuleType = 'truck'})
       : relatedInvoiceIds = List<String>.from(relatedInvoiceIds ?? const []);
 
+  /// このカプセルが請求書（`'invoice'`）種別であるかを返す。
   bool get isInvoice => capsuleType == 'invoice';
+
+  /// このカプセルがトラック予約種別であるかを返す。
   bool get isTruckReservation => !isInvoice;
 
+  /// インスタンスの各フィールドを JSON 用のマップに変換して返す。
+  ///
+  /// 戻り値: フィールド名と値のマッピング。
   Map<String, dynamic> toJson() {
     return {
       'state': state,
@@ -69,6 +91,9 @@ class OrderCapsule {
     };
   }
 
+  /// 現在の [state] に応じた理想的な背景色の明度（HSL の L 値）を計算する。
+  ///
+  /// 戻り値: [State.unknown] の場合は `0`、それ以外は `1 - state.index * 0.2`。
   double getIdealLightness(){
     double result = 0;
     if (this.state != State.unknown) {
@@ -77,6 +102,9 @@ class OrderCapsule {
     return result;
   }
 
+  /// 現在の [state] に対応する進捗率（0〜100 の整数値）を返す。
+  ///
+  /// 戻り値: [State.unknown] の場合は `0`、それ以外はステータスに応じたパーセンテージ。
   int getPercentageValue(){
     int result = 0;
     if (this.state != State.unknown) {
@@ -85,13 +113,21 @@ class OrderCapsule {
     return result;
   }
 
-  // json deserializer
+  /// JSON マップから [OrderCapsule] インスタンスを生成する。
+  ///
+  /// - [json]: デシリアライズ対象の JSON マップ。
+  /// 戻り値: 生成された [OrderCapsule] インスタンス。
   factory OrderCapsule.fromJson(Map<String, dynamic> json) =>
       _$OrderCapsuleFromJson(json);
 
   // =================================================================
   // ▼ 明示的なキャスト（ShiftCapsule と InvoiceCapsule から生成） ▼
   // =================================================================
+  /// シフト情報と請求書情報、およびステータスを集約して自身のフィールドへ反映する。
+  ///
+  /// - [shift]: 反映元のシフト情報。
+  /// - [invoice]: 反映元の請求書情報。
+  /// - [status]: 設定する注文ステータス。
   void AggregatedData({
     required ShiftCapsule shift,
     required InvoiceCapsule invoice,
@@ -118,6 +154,15 @@ class InvoiceCapsule {
   String invoiceImgPath;
   String relatedOrderId;
 
+  /// [InvoiceCapsule] インスタンスを生成する。
+  ///
+  /// - [clientName]: 請求先クライアント名。
+  /// - [myCompany]: 発行元会社名。
+  /// - [invoiceDate]: 請求日または利用日（`YYYY-MM-DD` 等）。
+  /// - [totalAmount]: 合計金額（円）。
+  /// - [invoiceNumber]: 請求書番号。
+  /// - [invoiceImgPath]: 請求書画像または PDF のパス・URL。
+  /// - [relatedOrderId]: 関連する予約・注文 ID。
   InvoiceCapsule({
     this.clientName = '',
     this.myCompany = '',
@@ -128,9 +173,14 @@ class InvoiceCapsule {
     this.relatedOrderId = '',
   });
 
-  /// 抽出結果が無効（例：金額が0）かどうかを判定する
+  /// 抽出結果が無効（合計金額が 10,000 円未満）かどうかを判定して返す。
   bool get isExtractionInvalid => totalAmount < 10000;
 
+  /// 文字列内の全角数字・全角記号を半角 ASCII 表現へ変換する。
+  ///
+  /// カタカナの長音記号（`ー`）は語形破壊を防ぐため変換せず維持する。
+  /// - [input]: 変換元の文字列。
+  /// 戻り値: 正規化後の文字列。
   static String _toAsciiDigitsAndSymbols(String input) {
     final buffer = StringBuffer();
     for (final rune in input.runes) {
@@ -166,7 +216,10 @@ class InvoiceCapsule {
     return buffer.toString();
   }
 
-  /// 西暦・和暦の日付文字列から YYYY-MM-DD を抽出・正規化する（不正日付は空文字）
+  /// 西暦または和暦の日付文字列から `YYYY-MM-DD` 形式の日付を抽出・正規化する。
+  ///
+  /// - [text]: 日付を含む解析対象テキスト。
+  /// 戻り値: 正規化された `YYYY-MM-DD` 文字列。妥当な日付が見つからない場合は空文字列。
   static String normalizePdfDate(String text) {
     final normalized = _toAsciiDigitsAndSymbols(text);
 
@@ -220,6 +273,11 @@ class InvoiceCapsule {
     return '';
   }
 
+  /// PDF テキストの行（および直前の非空行）に含まれるラベルから日付の優先度を算出する。
+  ///
+  /// - [line]: 評価対象の行テキスト。
+  /// - [prevLine]: 直前の非空行テキスト（任意）。
+  /// 戻り値: 優先度スコア（0〜3。数値が大きいほど優先度が高い）。
   static int _datePriorityForLine(String line, {String? prevLine}) {
     const highLabels = ['発行日', '領収日', '請求日', '利用日', 'ご利用日', '精算日'];
     const midLabels = ['出発日', '出発日時', '貸渡日', '返却日', '返却日時', 'ご利用期間'];
@@ -240,6 +298,11 @@ class InvoiceCapsule {
     return 1;
   }
 
+  /// 文字列から通貨金額（円表記・`¥` 表記、および任意でカンマ区切り数値）を抽出する。
+  ///
+  /// - [raw]: 抽出元のテキスト。
+  /// - [allowBareCommaNumber]: 通貨記号なしのカンマ区切り数値行を候補に含めるかどうか。
+  /// 戻り値: 抽出された正の整数金額（上限 1 億円）のリスト。
   static List<int> _extractCurrencyAmounts(
     String raw, {
     bool allowBareCommaNumber = false,
@@ -278,6 +341,10 @@ class InvoiceCapsule {
     return amounts;
   }
 
+  /// 行に含まれる合計系ラベルの種類から金額抽出の優先度を判定する。
+  ///
+  /// - [line]: 判定対象の行テキスト。
+  /// 戻り値: 優先度スコア（`3`: 総合計・請求金額系、`2`: 合計系、`0`: 対象外または除外語句を含む）。
   static int _amountLabelPriority(String line) {
     const excludedTerms = [
       '小計',
@@ -327,6 +394,12 @@ class InvoiceCapsule {
     return 0;
   }
 
+  /// PDF から抽出したプレーンテキストを解析し、[InvoiceCapsule] を生成する。
+  ///
+  /// 顧客名・合計金額・請求日・請求書番号・予約番号・発行元会社名を
+  /// 優先度付きルールと正規表現で抽出する。
+  /// - [text]: PDF から抽出した全文テキスト。
+  /// 戻り値: 抽出結果を格納した [InvoiceCapsule] インスタンス。
   factory InvoiceCapsule.fromPdfText(String text) {
     final lines = text.split('\n');
     final capsule = InvoiceCapsule();
@@ -450,8 +523,16 @@ class InvoiceCapsule {
     return capsule;
   }
 
+  /// JSON マップから [InvoiceCapsule] インスタンスを生成する。
+  ///
+  /// - [json]: デシリアライズ対象の JSON マップ。
+  /// 戻り値: 生成された [InvoiceCapsule] インスタンス。
   factory InvoiceCapsule.fromJson(Map<String, dynamic> json) =>
       _$InvoiceCapsuleFromJson(json);
+
+  /// インスタンスを JSON マップに変換して返す。
+  ///
+  /// 戻り値: シリアライズされた JSON マップ。
   Map<String, dynamic> toJson() => _$InvoiceCapsuleToJson(this);
 }
 
@@ -464,6 +545,14 @@ class ShiftCapsule {
   String reserver;
   String id;
 
+  /// [ShiftCapsule] インスタンスを生成する。
+  ///
+  /// - [client]: クライアント識別子。
+  /// - [date]: 予定日時の文字列。
+  /// - [eventName]: 案件名。
+  /// - [assignment]: 割り当て種別。
+  /// - [reserver]: 確保担当者識別子。
+  /// - [id]: Notion ページ等の識別子。
   ShiftCapsule({
     this.client = '',
     this.date = '',
@@ -473,6 +562,10 @@ class ShiftCapsule {
     this.id = '',
   });
 
+  /// Notion API 形式の JSON マップから [ShiftCapsule] インスタンスを生成する。
+  ///
+  /// - [json]: `properties` と `id` を含む JSON マップ。
+  /// 戻り値: 生成された [ShiftCapsule] インスタンス。
   factory ShiftCapsule.fromJson(Map<String, dynamic> json) {
     final properties = json['properties'] as Map<String, dynamic>;
     final clientRelation = properties['Client']?['relation'] as List<dynamic>?;
@@ -504,6 +597,11 @@ class UserCapsule {
   String color;
   String name;
 
+  /// [UserCapsule] インスタンスを生成する。
+  ///
+  /// - [address]: ユーザーのメールアドレス。
+  /// - [color]: ユーザー固有のカラーコード。
+  /// - [name]: ユーザー名。
   UserCapsule({
     this.address = '',
     this.color = '',

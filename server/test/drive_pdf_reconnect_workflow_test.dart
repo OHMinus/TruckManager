@@ -21,6 +21,16 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
   final List<String> trashedDriveIds = [];
   int uploadImageCount = 0;
 
+  /// テスト用の擬似ゲートウェイを生成する。
+  ///
+  /// - [drivePdfs]: Google Drive 上の PDF ファイル一覧。
+  /// - [driveImages]: Google Drive 上の画像ファイル一覧。
+  /// - [rentacarReservationsByDate]: 日付ごとのレンタカー予約番号辞書。
+  /// - [collections]: Firestore コレクション名ごとのドキュメント一覧。
+  /// - [extractedInvoicesByFileId]: ファイル ID ごとの請求書抽出結果。
+  /// - [mechanicalOcrByFileId]: ファイル ID ごとの機械 OCR 結果。
+  /// - [shiftsByDate]: 日付キーごとのシフト情報。
+  /// - [failingFileIds]: ダウンロード失敗をシミュレートするファイル ID の集合。
   FakeDrivePdfReconnectGateway({
     required this.drivePdfs,
     this.driveImages = const [],
@@ -32,29 +42,50 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
     this.failingFileIds = const {},
   });
 
+  /// 指定フォルダまたは全体から PDF ファイル一覧を取得する。
+  ///
+  /// - [folderId]: 絞り込み対象のフォルダ ID。省略または空の場合は全件を返す。
+  /// 戻り値: 条件に一致する [DrivePdfFile] のリスト。
   @override
   Future<List<DrivePdfFile>> listPdfFiles({String? folderId}) async {
     if (folderId == null || folderId.isEmpty) return drivePdfs;
     return drivePdfs.where((f) => f.parents.contains(folderId)).toList();
   }
 
+  /// 指定フォルダまたは全体から画像ファイル一覧を取得する。
+  ///
+  /// - [folderId]: 絞り込み対象のフォルダ ID。省略または空の場合は全件を返す。
+  /// 戻り値: 条件に一致する [DrivePdfFile] のリスト。
   @override
   Future<List<DrivePdfFile>> listImageFiles({String? folderId}) async {
     if (folderId == null || folderId.isEmpty) return driveImages;
     return driveImages.where((f) => f.parents.contains(folderId)).toList();
   }
 
+  /// 日付ごとのレンタカー予約番号辞書を返す。
+  ///
+  /// 戻り値: 日付文字列をキー、予約番号リストを値とするマップ。
   @override
   Future<Map<String, List<String>>> fetchRentacarReservationDictionary() async {
     return rentacarReservationsByDate;
   }
 
+  /// 指定ファイルの公開閲覧リンクを確定し、対象 ID を記録する。
+  ///
+  /// - [fileId]: 公開設定を行う Google Drive ファイル ID。
+  /// 戻り値: 生成された Google Drive 閲覧用 URL。
   @override
   Future<String> ensurePublicWebViewLink(String fileId) async {
     ensuredPublicIds.add(fileId);
     return 'https://drive.google.com/file/d/$fileId/view?usp=drivesdk';
   }
 
+  /// 指定した PDF ファイルを擬似的にダウンロードし、保存先へダミーの PDF ヘッダを書き込む。
+  ///
+  /// - [fileId]: ダウンロード対象の Google Drive ファイル ID。
+  /// - [destination]: 書き込み先のローカルファイル。
+  /// 戻り値: 書き込み完了後の [destination]。
+  /// 例外: [fileId] が [failingFileIds] に含まれる場合に [Exception] をスローする。
   @override
   Future<File> downloadPdf({
     required String fileId,
@@ -67,6 +98,10 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
     return destination;
   }
 
+  /// 指定コレクション内の全ドキュメントを複製して返す。
+  ///
+  /// - [collectionId]: 取得対象の Firestore コレクション ID。
+  /// 戻り値: ドキュメントデータのマップ一覧。
   @override
   Future<List<Map<String, dynamic>>> listAllDocuments(String collectionId) async {
     return List<Map<String, dynamic>>.from(
@@ -76,6 +111,10 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
     );
   }
 
+  /// ローカル PDF ファイル名からファイル ID を特定し、対応する請求書カプセルを返す。
+  ///
+  /// - [pdfFile]: 解析対象のローカル PDF ファイル。
+  /// 戻り値: 登録済みの [InvoiceCapsule]。未登録の場合は空の [InvoiceCapsule]。
   @override
   Future<InvoiceCapsule> extractInvoiceCapsule(File pdfFile) async {
     final fileName = pdfFile.uri.pathSegments.last;
@@ -83,6 +122,11 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
     return extractedInvoicesByFileId[fileId] ?? InvoiceCapsule();
   }
 
+  /// ローカル PDF ファイルに対する機械 OCR の擬似結果を返す。
+  ///
+  /// - [pdfFile]: OCR 対象のローカル PDF ファイル。
+  /// - [enableTesseractFallback]: Tesseract フォールバックを有効にするかどうかのフラグ。
+  /// 戻り値: 登録済みの [MechanicalOcrResult]、または抽出済み請求書から生成したフォールバック結果。
   @override
   Future<MechanicalOcrResult> extractInvoiceMechanical(
     File pdfFile, {
@@ -105,6 +149,10 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
     );
   }
 
+  /// 指定日付に対応するシフト情報を取得する。
+  ///
+  /// - [date]: 検索対象の日付。
+  /// 戻り値: 該当する [ShiftCapsule]。存在しない場合は `null`。
   @override
   Future<ShiftCapsule?> retrieveShift(DateTime date) async {
     final key =
@@ -112,6 +160,12 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
     return shiftsByDate[key];
   }
 
+  /// PDF から透かし入り JPG を生成する処理のスタブとして請求書カプセルをそのまま返す。
+  ///
+  /// - [pdfFile]: 変換元の PDF ファイル。
+  /// - [shift]: 透かし生成に用いるシフト情報。
+  /// - [invoice]: 処理対象の請求書カプセル。
+  /// 戻り値: 引数で受け取った [invoice]。
   @override
   Future<InvoiceCapsule> processToJpgWithWatermark(
     File pdfFile,
@@ -121,12 +175,23 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
     return invoice;
   }
 
+  /// 画像アップロード回数を加算し、ダミーのアップロード先 URL を返す。
+  ///
+  /// - [name]: アップロードする画像ファイル名。
+  /// - [file]: アップロード対象の画像ファイル。
+  /// 戻り値: ダミーの Google Drive 閲覧用 URL。
   @override
   Future<String> uploadImage({required String name, required File file}) async {
     uploadImageCount++;
     return 'https://drive.google.com/file/d/uploaded-img/view';
   }
 
+  /// ドキュメントの保存操作を [savedWrites] に記録する。
+  ///
+  /// - [collectionId]: 保存先の Firestore コレクション ID。
+  /// - [docId]: 保存対象のドキュメント ID。
+  /// - [data]: 保存するフィールドデータ。
+  /// - [fieldsToDelete]: 削除指定するフィールド名のリスト。
   @override
   Future<void> saveDocument({
     required String collectionId,
@@ -142,6 +207,10 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
     });
   }
 
+  /// ドキュメントの削除操作を [deletedDocs] に記録する。
+  ///
+  /// - [collectionId]: 削除対象の Firestore コレクション ID。
+  /// - [docId]: 削除対象のドキュメント ID。
   @override
   Future<void> deleteDocument({
     required String collectionId,
@@ -150,12 +219,16 @@ class FakeDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
     deletedDocs.add({'collectionId': collectionId, 'docId': docId});
   }
 
+  /// Google Drive ファイルのゴミ箱移動操作を [trashedDriveIds] に記録する。
+  ///
+  /// - [fileId]: ゴミ箱へ移動する Google Drive ファイル ID。
   @override
   Future<void> trashDriveFile(String fileId) async {
     trashedDriveIds.add(fileId);
   }
 }
 
+/// [DrivePdfReconnectWorkflow] のヘルパーおよび実行フロー全体を検証するテストスイートを実行する。
 void main() {
   group('DrivePdfReconnectWorkflow helpers', () {
     test('extractDriveFileId parses various Google Drive URL formats', () {
@@ -1850,6 +1923,10 @@ R_NO / Slip No. : VBK04185
       expect(summary.failedCount, 0);
       expect(summary.migratedToInvoicesCount, 7);
 
+      /// 指定した請求書 ID に対して最後に記録された `parentOrderId` を取得する。
+      ///
+      /// - [invId]: 検索対象の請求書ドキュメント ID。
+      /// 戻り値: 最新の `parentOrderId`。未設定の場合は空文字。
       String latestParentFor(String invId) {
         final writes = gateway.savedWrites
             .where((w) => w['collectionId'] == 'invoices' && w['docId'] == invId)
@@ -1907,6 +1984,9 @@ R_NO / Slip No. : C32001
 お支払い総合計 / Total amount 24,592 円
 ''';
 
+      /// dryRun と live 実行の双方で再利用するテスト用ゲートウェイを生成する。
+      ///
+      /// 戻り値: 初期データが設定された [FakeDrivePdfReconnectGateway]。
       FakeDrivePdfReconnectGateway createGateway() =>
           FakeDrivePdfReconnectGateway(
             drivePdfs: [

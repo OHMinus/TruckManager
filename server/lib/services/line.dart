@@ -26,12 +26,22 @@ class LineNotifyService {
   final Map<State, String> stateTargetMap;
   final String baseUrl;
 
+  /// 内部用の [LineNotifyService] コンストラクタ。
+  ///
+  /// - [channelAccessToken]: LINE Messaging API のチャネルアクセストークン。
+  /// - [stateTargetMap]: [State] ごとの送信先 LINE ターゲット ID マップ。
+  /// - [baseUrl]: 注文詳細 URL 生成用の正規化済みベース URL。
   LineNotifyService._(
     this.channelAccessToken, {
     Map<State, String>? stateTargetMap,
     this.baseUrl = '',
   }) : stateTargetMap = stateTargetMap ?? {};
 
+  /// 環境変数またはアセットから LINE 認証情報と送信先設定を読み込み、[LineNotifyService] を非同期生成する。
+  ///
+  /// - [stateTargetMap]: ステータス別送信先 ID を明示指定する場合のマップ（省略時は環境変数から解決）。
+  /// - [baseUrl]: 注文詳細リンクのベース URL（省略時は `BASE_URL` から読み込み）。
+  /// 戻り値: 初期化済みの [LineNotifyService] インスタンス。
   static Future<LineNotifyService> create({
     Map<State, String>? stateTargetMap,
     String? baseUrl,
@@ -67,7 +77,11 @@ class LineNotifyService {
     );
   }
 
-  /// capsule の State に応じた送信先 LINE ターゲットIDを返す
+  /// 指定された [state] に対応する送信先 LINE ターゲット ID を返す。
+  ///
+  /// 該当キーが未設定の場合は [State.unpaid] 用の ID へフォールバックする。
+  /// - [state]: 対象の注文ステータス。
+  /// 戻り値: 解決された LINE ターゲット ID（未設定時は空文字列）。
   String getTargetIdForState(State state) {
     final mapped = stateTargetMap[state];
     if (mapped != null && mapped.isNotEmpty) {
@@ -76,11 +90,18 @@ class LineNotifyService {
     return stateTargetMap[State.unpaid] ?? '';
   }
 
-  /// 値が空またはnullの場合に半角スペースを返すヘルパー関数
+  /// 文字列が `null` または空の場合に LINE Flex Message 用の半角スペースを返す。
+  ///
+  /// - [value]: 検証対象の文字列。
+  /// 戻り値: 非空であればそのままの値、空または `null` の場合は `' '`。
   static String _safeValue(String? value) =>
       (value == null || value.isEmpty) ? ' ' : value;
 
-  /// LINE Flex Message の backgroundColor に使用できる有効な #RRGGBB / #RRGGBBAA 形式へ正規化する
+  /// 文字列を LINE Flex Message の `backgroundColor` に有効な `#RRGGBB` または `#RRGGBBAA` 形式へ正規化する。
+  ///
+  /// - [value]: 正規化対象のカラーコード文字列。
+  /// - [fallback]: 不正な形式だった場合に返すフォールバック色（既定値 `'#27ACB2'`）。
+  /// 戻り値: 正規化された `#` 付き大文字カラーコード、または [fallback]。
   static String normalizeBackgroundColor(
     String? value, {
     String fallback = '#27ACB2',
@@ -95,7 +116,11 @@ class LineNotifyService {
     return fallback;
   }
 
-  /// LINE Flex Message の width に使用できる有効なパーセンテージ（例: 0%〜100%）へ正規化する
+  /// 文字列を LINE Flex Message の `width` に有効なパーセンテージ（`0%`〜`100%`）へ正規化する。
+  ///
+  /// - [value]: 正規化対象のパーセンテージ文字列。
+  /// - [fallback]: 不正な形式または範囲外の場合に返すフォールバック値（既定値 `'0%'`）。
+  /// 戻り値: 有効なパーセンテージ文字列、または [fallback]。
   static String normalizePercentage(
     String? value, {
     String fallback = '0%',
@@ -111,7 +136,10 @@ class LineNotifyService {
     return fallback;
   }
 
-  /// LINE Flex Message の uri アクションに使用できる有効な URL か判定する
+  /// 文字列が LINE Flex Message の URI アクションに使用可能な `http` / `https` URL かを判定する。
+  ///
+  /// - [value]: 検証対象の URL 文字列。
+  /// 戻り値: 有効な `http` または `https` URL であれば `true`、それ以外は `false`。
   static bool isValidFlexUri(String? value) {
     final trimmed = (value ?? '').trim();
     if (trimmed.isEmpty) return false;
@@ -120,14 +148,23 @@ class LineNotifyService {
     return uri.scheme == 'http' || uri.scheme == 'https';
   }
 
-  /// BASE_URL を正規化する（前後の空白・末尾スラッシュを除去し、有効な http/https URL のみ返す）
+  /// ベース URL 文字列から前後の空白と末尾のスラッシュを除去し、有効な `http` / `https` URL のみ返す。
+  ///
+  /// - [value]: 正規化対象のベース URL。
+  /// 戻り値: 正規化済みのベース URL。無効な場合は空文字列。
   static String normalizeBaseUrl(String? value) {
     final trimmed = (value ?? '').trim().replaceFirst(RegExp(r'/+$'), '');
     return isValidFlexUri(trimmed) ? trimmed : '';
   }
 
-  /// OrderCapsule 用の詳細画面 URL を解決する。
-  /// 既存の url が有効ならそれを返し、未設定・不正な場合は baseUrl と orderId から発行する。
+  /// [OrderCapsule] 用の詳細画面 URL を解決する。
+  ///
+  /// [currentUrl] が有効な URL であればそのまま返し、未設定または不正な場合は
+  /// [baseUrl] と [orderId] から詳細ページ URL を生成する。
+  /// - [currentUrl]: 注文に設定されている現在の URL（任意）。
+  /// - [baseUrl]: 詳細画面のベース URL（任意）。
+  /// - [orderId]: 注文のドキュメント ID。
+  /// 戻り値: 解決された URL 文字列。生成できない場合は空文字列。
   static String resolveOrderUrl({
     String? currentUrl,
     String? baseUrl,
@@ -143,7 +180,13 @@ class LineNotifyService {
     return '$normalizedBase/order/${Uri.encodeComponent(trimmedId)}';
   }
 
-  /// 単一の OrderCapsule から LINE Flex Message のバブル JSON を構築する
+  /// 単一の [OrderCapsule] とテンプレート文字列から LINE Flex Message のバブル JSON を構築する。
+  ///
+  /// テンプレート内のプレースホルダを置換し、有効な URL がない場合はボタンと区切り線を除去する。
+  /// - [order]: 表示対象の注文カプセル。
+  /// - [bubbleBaseStr]: バブル 1 件分の JSON テンプレート文字列。
+  /// - [baseUrl]: 注文詳細 URL の補完に使用するベース URL（任意）。
+  /// 戻り値: 構築されたバブルの JSON マップ。
   static Map<String, dynamic> buildOrderBubble(
     OrderCapsule order,
     String bubbleBaseStr, {
@@ -198,7 +241,12 @@ class LineNotifyService {
     return bubble;
   }
 
-  /// 汎用的なテキストメッセージ送信メソッド（エラー通知等に使用）
+  /// LINE Messaging API 経由でプレーンテキストメッセージをプッシュ送信する。
+  ///
+  /// - [text]: 送信するメッセージ本文。
+  /// - [to]: 送信先の LINE ターゲット ID（省略時は [State.unpaid] 用のターゲット ID を使用）。
+  /// 戻り値: HTTP ステータスコードの文字列表現。通信例外発生時は空文字列。
+  /// 例外: チャネルアクセストークンまたは送信先 ID が空の場合に [Exception] をスローする。
   Future<String> sendTextMessage({
     required String text,
     String? to,
@@ -248,7 +296,13 @@ class LineNotifyService {
     }
   }
 
-  /// 汎用的なFlex Message送信メソッド
+  /// LINE Messaging API 経由で Flex Message をプッシュ送信する。
+  ///
+  /// - [to]: 送信先の LINE ターゲット ID。
+  /// - [altText]: 通知プレビュー等に表示される代替テキスト。
+  /// - [contents]: Flex Message の `contents` ペイロードマップ。
+  /// 戻り値: HTTP ステータスコードの文字列表現。通信例外発生時は空文字列。
+  /// 例外: チャネルアクセストークンが空の場合に [Exception] をスローする。
   Future<String> sendFlexMessage({
     required String to,
     required String altText,
@@ -296,7 +350,14 @@ class LineNotifyService {
   }
 
 
-  /// OrderCapsuleのリストを受け取って、LINEへカルーセル形式で送信する
+  /// [OrderCapsule] のリストをカルーセル形式の Flex Message に整形して LINE へ送信する。
+  ///
+  /// API 制限を回避するため 10 件ずつのチャンクに分割して送信する。
+  /// - [orders]: 送信対象の注文カプセル一覧。
+  /// - [altText]: 通知時の代替テキスト（複数ページ時はページ番号を付与）。
+  /// - [to]: 送信先 LINE ターゲット ID（省略時は先頭要素の [State] から決定）。
+  /// 戻り値: 最後のチャンク送信時の HTTP ステータスコード文字列（[orders] が空または例外時は空文字列）。
+  /// 例外: 送信先ターゲット ID が空の場合に [Exception] をスローする。
   Future<String> sendOrderNotifications(
     List<OrderCapsule> orders,
     String altText, {
@@ -360,8 +421,12 @@ class LineNotifyService {
     }
   }
 
-  /// 未送信の OrderCapsule を State に応じた送信先ごとにまとめて LINE 送信し、
-  /// 送信成功した OrderCapsule の isLineSent を true に更新して返す
+  /// 未送信（`isLineSent == false`）の [OrderCapsule] を [State] ごとの送信先へまとめて LINE 送信する。
+  ///
+  /// 送信に成功（HTTP 200）した各カプセルの `isLineSent` を `true` に更新する。
+  /// - [orders]: 送信候補の注文カプセル一覧。
+  /// - [altTexts]: ステータスごとのカスタム代替テキストマップ（省略時は [defaultAltTexts] を使用）。
+  /// 戻り値: 送信に成功した [OrderCapsule] のリスト。
   Future<List<OrderCapsule>> SendUnsentOrders(
     List<OrderCapsule> orders, {
     Map<State, String>? altTexts,

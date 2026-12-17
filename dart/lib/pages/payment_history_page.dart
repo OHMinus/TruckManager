@@ -8,8 +8,14 @@ import '../services/firestore_service.dart';
 import '../utils/billing_utils.dart';
 
 class PaymentHistoryPage extends StatefulWidget {
+  /// 支払い履歴ページを生成する。
+  ///
+  /// - [key]: ウィジェットの識別キー。
   const PaymentHistoryPage({super.key});
 
+  /// このウィジェットの状態を生成する。
+  ///
+  /// 戻り値: [_PaymentHistoryPageState] のインスタンス。
   @override
   State<PaymentHistoryPage> createState() => _PaymentHistoryPageState();
 }
@@ -26,6 +32,7 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
   List<OrderRecord> _allOrders = [];
   List<OrderRecord> _unpaidOrders = [];
 
+  /// タブコントローラーを初期化し、支払い履歴データを読み込む。
   @override
   void initState() {
     super.initState();
@@ -33,12 +40,14 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
     _loadAll();
   }
 
+  /// タブコントローラーを破棄してリソースを解放する。
   @override
   void dispose() {
     _tabController.dispose();
     super.dispose();
   }
 
+  /// 照合済み・未照合の入金記録および全注文データを並行取得し、画面状態を更新する。
   Future<void> _loadAll() async {
     setState(() => _isLoading = true);
     final results = await Future.wait([
@@ -62,6 +71,11 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
     });
   }
 
+  /// 任意の型の金額値を整数に変換する。
+  ///
+  /// - [raw]: 変換対象の金額値（数値または文字列）。
+  ///
+  /// 戻り値: 変換後の金額。変換できない場合は `0`。
   int _parseAmount(dynamic raw) {
     if (raw is int) return raw;
     if (raw is num) return raw.toInt();
@@ -72,6 +86,9 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
     return 0;
   }
 
+  /// 指定された URL 文字列を外部ブラウザ等で開く。
+  ///
+  /// - [urlString]: 起動する URL 文字列。
   Future<void> _launchUrl(String urlString) async {
     final uri = Uri.tryParse(urlString);
     if (uri != null && !await launchUrl(uri)) {
@@ -79,6 +96,9 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
     }
   }
 
+  /// 未照合の入金記録を、ダイアログで選択した注文（複数可）に手動で紐づけて支払済みに更新する。
+  ///
+  /// - [record]: 紐づけ対象となる未照合の入金レコード。
   Future<void> _linkUnmatchedRecord(Map<String, dynamic> record) async {
     final docId = record['id']?.toString() ?? '';
     final depositDate = record['depositDate']?.toString() ?? '';
@@ -211,6 +231,11 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
     }
   }
 
+  /// 支払い履歴ページの UI を構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  ///
+  /// 戻り値: 未払い・未照合・照合済みの各タブと合計サマリーを含むウィジェット。
   @override
   Widget build(BuildContext context) {
     final unpaidTotal = _unpaidOrders.fold<int>(
@@ -315,6 +340,9 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
     );
   }
 
+  /// 未払いの注文一覧を表示するリストウィジェットを構築する。
+  ///
+  /// 戻り値: 未払い注文のリスト、または空メッセージを表示するウィジェット。
   Widget _buildUnpaidOrdersList() {
     if (_unpaidOrders.isEmpty) {
       return const Center(child: Text('未払いの注文はありません。'));
@@ -375,6 +403,9 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
     );
   }
 
+  /// 未照合の入金記録一覧を表示するリストウィジェットを構築する。
+  ///
+  /// 戻り値: 未照合入金記録のリスト、または空メッセージを表示するウィジェット。
   Widget _buildUnmatchedList() {
     if (_unmatched.isEmpty) {
       return const Center(child: Text('未照合の入金記録はありません。'));
@@ -440,6 +471,9 @@ class _PaymentHistoryPageState extends State<PaymentHistoryPage>
     );
   }
 
+  /// 照合済みの支払い履歴一覧を表示するリストウィジェットを構築する。
+  ///
+  /// 戻り値: 照合済み支払い履歴のリスト、または空メッセージを表示するウィジェット。
   Widget _buildMatchedList() {
     if (_matched.isEmpty) {
       return const Center(child: Text('照合済みの支払い履歴はありません。'));

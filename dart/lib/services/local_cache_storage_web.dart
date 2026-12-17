@@ -6,6 +6,9 @@ import 'package:flutter/foundation.dart';
 import 'local_cache_storage.dart';
 
 class _WebLocalCacheStorageBackend implements LocalCacheStorageBackend {
+  /// ブラウザの `window.localStorage` オブジェクトを取得する。
+  ///
+  /// 戻り値: 利用可能な場合は `localStorage` の [JSObject]、取得できない場合は `null`。
   JSObject? get _storage {
     try {
       final raw = globalContext.getProperty('localStorage'.toJS);
@@ -16,9 +19,15 @@ class _WebLocalCacheStorageBackend implements LocalCacheStorageBackend {
     }
   }
 
+  /// ブラウザの `localStorage` が利用可能かどうかを返す。
   @override
   bool get isSupported => _storage != null;
 
+  /// ブラウザの `localStorage` から指定キーの文字列を取得する。
+  ///
+  /// - [key]: 取得対象のストレージキー。
+  ///
+  /// 戻り値: 保存されている文字列。未存在・非対応・例外発生時は `null`。
   @override
   String? getItem(String key) {
     final storage = _storage;
@@ -33,6 +42,12 @@ class _WebLocalCacheStorageBackend implements LocalCacheStorageBackend {
     }
   }
 
+  /// ブラウザの `localStorage` へ指定キーと文字列値を保存する。
+  ///
+  /// - [key]: 保存先のストレージキー。
+  /// - [value]: 保存する文字列値。
+  ///
+  /// 戻り値: 保存に成功した場合は `true`、容量超過や例外発生時は `false`。
   @override
   bool setItem(String key, String value) {
     final storage = _storage;
@@ -46,6 +61,9 @@ class _WebLocalCacheStorageBackend implements LocalCacheStorageBackend {
     }
   }
 
+  /// ブラウザの `localStorage` から指定キーのエントリを削除する。
+  ///
+  /// - [key]: 削除対象のストレージキー。
   @override
   void removeItem(String key) {
     final storage = _storage;
@@ -58,5 +76,8 @@ class _WebLocalCacheStorageBackend implements LocalCacheStorageBackend {
   }
 }
 
+/// Web プラットフォーム向けの `localStorage` バックエンドを生成する。
+///
+/// 戻り値: [_WebLocalCacheStorageBackend] インスタンス。
 LocalCacheStorageBackend createPlatformBackend() =>
     _WebLocalCacheStorageBackend();

@@ -15,12 +15,21 @@ class DepositRecord {
   final String depositDate;
   final int amount;
 
+  /// [DepositRecord] インスタンスを生成する。
+  ///
+  /// - [institution]: 入金元の金融機関・口座名。
+  /// - [depositDate]: 入金日（`YYYY-MM-DD` 形式）。
+  /// - [amount]: 入金額（円単位の整数）。
   const DepositRecord({
     required this.institution,
     required this.depositDate,
     required this.amount,
   });
 
+  /// JSON マップから [DepositRecord] インスタンスを生成する。
+  ///
+  /// - [json]: 入金明細を表す JSON マップ。
+  /// 戻り値: 日付および金額を正規化した [DepositRecord] インスタンス。
   factory DepositRecord.fromJson(Map<String, dynamic> json) {
     return DepositRecord(
       institution: json['institution']?.toString() ?? '',
@@ -29,12 +38,19 @@ class DepositRecord {
     );
   }
 
+  /// このインスタンスを JSON 形式のマップへ変換する。
+  ///
+  /// 戻り値: `institution`・`depositDate`・`amount` をキーに持つマップ。
   Map<String, dynamic> toJson() => {
         'institution': institution,
         'depositDate': depositDate,
         'amount': amount,
       };
 
+  /// 任意の型の数値表現を整数へ正規化する。
+  ///
+  /// - [raw]: 変換対象の値（`int`・`num`・カンマや通貨記号を含む `String` など）。
+  /// 戻り値: 解析された整数値。変換できない場合は `0`。
   static int _normalizeInt(dynamic raw) {
     if (raw is int) return raw;
     if (raw is num) return raw.toInt();
@@ -45,6 +61,10 @@ class DepositRecord {
     return 0;
   }
 
+  /// 日付文字列を `YYYY-MM-DD` 形式へ正規化する。
+  ///
+  /// - [raw]: 正規化対象の日付文字列（ISO 形式や `YYYY年M月D日`・`YYYY/M/D` など）。
+  /// 戻り値: `YYYY-MM-DD` 形式の文字列。空文字または解析不能時はトリム後の文字列。
   static String _normalizeDate(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
@@ -73,6 +93,13 @@ class PaymentMatch {
   final double confidenceScore;
   final String reason;
 
+  /// [PaymentMatch] インスタンスを生成する。
+  ///
+  /// - [depositIndex]: 入金明細リスト内のインデックス。
+  /// - [orderId]: 対応付けられた注文または請求書の ID。
+  /// - [confidence]: 照合確信度のラベル（`high` / `medium` / `low`）。
+  /// - [confidenceScore]: 0.0〜1.0 の範囲で表す確信度スコア。
+  /// - [reason]: AI が判定した照合理由の説明文。
   const PaymentMatch({
     required this.depositIndex,
     required this.orderId,
@@ -81,6 +108,10 @@ class PaymentMatch {
     required this.reason,
   });
 
+  /// JSON マップから [PaymentMatch] インスタンスを生成する。
+  ///
+  /// - [json]: 照合結果を表す JSON マップ。
+  /// 戻り値: スコアを 0.0〜1.0 にクランプして構築した [PaymentMatch] インスタンス。
   factory PaymentMatch.fromJson(Map<String, dynamic> json) {
     final conf = (json['confidence']?.toString() ?? 'low').toLowerCase();
     final rawScore = json['confidenceScore'];
@@ -103,6 +134,10 @@ class PaymentMatch {
     );
   }
 
+  /// 確信度ラベルに対応する既定の確信度スコアを返す。
+  ///
+  /// - [confidence]: 小文字化された確信度ラベル（`high` / `medium` / その他）。
+  /// 戻り値: ラベルに応じたスコア（`high`: 0.9、`medium`: 0.6、その他: 0.3）。
   static double _defaultScoreFor(String confidence) {
     switch (confidence) {
       case 'high':
@@ -133,6 +168,12 @@ class PaymentSyncWorkflow {
   final LineNotifyService? _line;
   final AiJsonCaller? _aiCallerOverride;
 
+  /// [PaymentSyncWorkflow] インスタンスを生成する。
+  ///
+  /// - [_gmail]: 入金お知らせメールを取得・既読化する Gmail サービス。
+  /// - [_firestore]: 未払い注文の取得および照合結果の保存を行う Firestore サービス。
+  /// - [line]: 未対応入金のエラー通知を送信する LINE 通知サービス（任意）。
+  /// - [aiCaller]: テスト等で Gemini API 呼び出しを差し替えるためのコールバック（任意）。
   PaymentSyncWorkflow(
     this._gmail,
     this._firestore, {
@@ -141,6 +182,11 @@ class PaymentSyncWorkflow {
   })  : _line = line,
         _aiCallerOverride = aiCaller;
 
+  /// 指定キーのアセット値を読み込み、読み込み失敗時はフォールバック値を返す。
+  ///
+  /// - [key]: 読み込むアセットまたは環境変数のキー名。
+  /// - [fallback]: 取得に失敗した場合に返す既定値。
+  /// 戻り値: 取得した文字列、または失敗時の [fallback]。
   Future<String> _readAssetOrDefault(String key, String fallback) async {
     try {
       return await AssetLoader.readAsset(key);
@@ -149,6 +195,12 @@ class PaymentSyncWorkflow {
     }
   }
 
+  /// 入金お知らせメールを取得し、AI による入金抽出および未払い注文との照合・支払済み更新を実行する。
+  ///
+  /// 照合に成功した注文は支払済み（`paid`）へ更新して `payment/matched/records` に記録し、
+  /// 照合できなかった入金は `payment/unmatched/records` へ保存して LINE および GAS にエラー通知する。
+  ///
+  /// - [mailQuery]: 検索対象の Gmail クエリ。未指定時は `is:unread subject:("入金のお知らせ")` を使用する。
   Future<void> run({String? mailQuery}) async {
     print('Payment sync workflow started.');
     try {
@@ -375,7 +427,16 @@ class PaymentSyncWorkflow {
     }
   }
 
-  /// 候補の中から最も確信度が高い1対1の対応を選択する
+  /// 照合候補の中から確信度が高い 1 対 1 の対応を貪欲に選択する。
+  ///
+  /// 閾値（[_minConfidenceScore]）未満や無効・除外済み注文をフィルタしたうえでスコア降順に並べ、
+  /// 同一の入金インデックスまたは同一の注文 ID が重複しないように選出する。
+  ///
+  /// - [matches]: AI が返却した照合候補リスト。
+  /// - [depositCount]: 入金明細の総数（有効な `depositIndex` の上限判定に使用）。
+  /// - [validOrderIds]: 照合対象として有効な注文 ID の集合。
+  /// - [excludedOrderIds]: 既に別メール等で照合済みのため除外する注文 ID の集合。
+  /// 戻り値: 1 対 1 で採用された [PaymentMatch] のリスト。
   List<PaymentMatch> selectHighestConfidenceMatches({
     required List<PaymentMatch> matches,
     required int depositCount,
@@ -415,6 +476,10 @@ class PaymentSyncWorkflow {
     return selected;
   }
 
+  /// 確信度ラベルを比較用の整数ランクへ変換する。
+  ///
+  /// - [confidence]: 確信度ラベル（`high` / `medium` / その他）。
+  /// 戻り値: 優先度ランク（`high`: 3、`medium`: 2、その他: 1）。
   int _confidenceRank(String confidence) {
     switch (confidence) {
       case 'high':
@@ -426,6 +491,10 @@ class PaymentSyncWorkflow {
     }
   }
 
+  /// 未対応となった入金明細の一覧を整形し、LINE および GAS へエラー通知を送信する。
+  ///
+  /// - [messageId]: 対象となる入金お知らせメールの Gmail メッセージ ID。
+  /// - [unmatchedEntries]: `deposit`（[DepositRecord]）と `reason`（[String]）を含む未対応明細マップのリスト。
   Future<void> _notifyUnmatchedToLine({
     required String messageId,
     required List<Map<String, dynamic>> unmatchedEntries,
@@ -455,6 +524,14 @@ class PaymentSyncWorkflow {
     await GASNotifyService.notifyErrorToGas(errorText);
   }
 
+  /// Firestore の請求書・注文の両コレクションから未払い（`unpaid`）の注文を取得する。
+  ///
+  /// 請求書コレクションを優先取得し、対応する未払いレンタカー請求書が既に存在するトラック予約は重複を除外する。
+  ///
+  /// - [ordersCollectionId]: 注文ドキュメントを格納する Firestore コレクション ID。
+  /// - [invoicesCollectionId]: 請求書ドキュメントを格納する Firestore コレクション ID。
+  /// 戻り値: 未払い注文リスト（`orders`）、注文 ID ごとの所属コレクション（`collectionByOrderId`）、
+  /// および生ドキュメントマップ（`rawByOrderId`）を含むレコード。
   Future<
       ({
         List<OrderCapsule> orders,
@@ -533,7 +610,11 @@ class PaymentSyncWorkflow {
     );
   }
 
-  /// メール本文から入金一覧を AI で抽出する
+  /// 入金お知らせメール本文からすべての入金明細を AI（Gemini）で抽出する。
+  ///
+  /// - [emailBody]: 解析対象のメール本文テキスト。
+  /// 戻り値: 金額が 1 円以上の [DepositRecord] リスト。
+  /// 例外: Gemini API 呼び出しや JSON パースに失敗した場合に例外をスローする。
   Future<List<DepositRecord>> extractDepositsFromEmail(String emailBody) async {
     final prompt = '''
 以下の入金お知らせメール本文から、すべての入金明細を抽出して JSON で返してください。
@@ -572,7 +653,12 @@ $emailBody
         .toList();
   }
 
-  /// 抽出された入金明細と Firestore の未払い OrderCapsule を AI で照合する
+  /// 抽出された入金明細と Firestore の未払い [OrderCapsule] を AI（Gemini）で照合する。
+  ///
+  /// - [deposits]: 照合対象となる入金明細リスト。
+  /// - [unpaidOrders]: 照合候補となる未払い注文・請求書リスト。
+  /// 戻り値: AI が判定した [PaymentMatch] のリスト。入力のいずれかが空の場合は空リストを返す。
+  /// 例外: Gemini API 呼び出しや JSON パースに失敗した場合に例外をスローする。
   Future<List<PaymentMatch>> matchDepositsToOrders({
     required List<DepositRecord> deposits,
     required List<OrderCapsule> unpaidOrders,
@@ -641,6 +727,14 @@ ${jsonEncode(ordersJson)}
         .toList();
   }
 
+  /// Gemini API を呼び出して JSON 形式のレスポンステキストを取得する。
+  ///
+  /// [_aiCallerOverride] が設定されている場合はそちらを優先呼び出しする。
+  /// 503/504 エラーやタイムアウト発生時は [_geminiModels] のフォールバックモデルへ順次リトライする。
+  ///
+  /// - [prompt]: Gemini へ送信するプロンプト文字列。
+  /// 戻り値: モデルが生成した JSON 文字列。
+  /// 例外: API キー未設定時、全モデルでエラーとなった場合、または最終モデルでタイムアウトした場合に [Exception] や [TimeoutException] をスローする。
   Future<String> _callGeminiJson(String prompt) async {
     if (_aiCallerOverride != null) {
       return await _aiCallerOverride!(prompt);
@@ -706,12 +800,23 @@ ${jsonEncode(ordersJson)}
         'Gemini API error: ${lastResponse?.statusCode} - ${lastResponse?.body}');
   }
 
+  /// 文字列から最初に見つかった JSON オブジェクト部分（`{ ... }`）を抽出する。
+  ///
+  /// - [raw]: マークダウン装飾などを含む可能性がある生のレスポンス文字列。
+  /// 戻り値: 抽出された JSON オブジェクト文字列。一致しない場合は [raw] をそのまま返す。
   String _extractJsonObject(String raw) {
     final regex = RegExp(r'\{[\s\S]*\}');
     final match = regex.firstMatch(raw);
     return match != null ? match.group(0)! : raw;
   }
 
+  /// Gmail メッセージから本文テキストを抽出する。
+  ///
+  /// まずプレーンテキスト本文の取得を試み、空の場合は再帰的にパートを走査して
+  /// `text/plain` および HTML タグを除去した `text/html` の内容を結合して返す。
+  ///
+  /// - [message]: 本文抽出対象の Gmail メッセージ。
+  /// 戻り値: 抽出された本文テキスト。本文が空の場合は `null`。
   String? _extractMessageText(gmail.Message message) {
     final plain = _gmail.getPlainTextBody(message);
     if (plain != null && plain.trim().isNotEmpty) {

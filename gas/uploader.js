@@ -1,3 +1,10 @@
+/**
+ * HTTP POST リクエストで送信された Base64 エンコード済みファイルを Google Drive に保存し、
+ * リンク共有を有効化したうえで公開 URL を JSON 形式で返す GAS Web アプリのエントリーポイント。
+ *
+ * @param {GoogleAppsScript.Events.DoPost} e POST リクエストイベントオブジェクト（`postData.contents` に `dataBase64`・`mimeType`・`fileName`・`folderId` を含む JSON を格納）。
+ * @returns {GoogleAppsScript.Content.TextOutput} 成功時は `{ url }`、エラー時は `{ error }` を含む JSON レスポンス。
+ */
 function doPost(e) {
   try {
     const data = JSON.parse(e.postData.contents);

@@ -9,6 +9,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared/capsules.dart' as model;
 
+/// テスト用の単色・帯付きサンプル PNG 画像バイト列を生成する。
+///
+/// - [width]: 生成する画像の幅（ピクセル）。
+/// - [height]: 生成する画像の高さ（ピクセル）。
+/// 戻り値: PNG 形式でエンコードされた画像バイト列。
 Future<Uint8List> _createSamplePng(int width, int height) async {
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(
@@ -30,6 +35,10 @@ Future<Uint8List> _createSamplePng(int width, int height) async {
   return byteData!.buffer.asUint8List();
 }
 
+/// PNG 画像バイト列をデコードして画像サイズを取得する。
+///
+/// - [bytes]: デコード対象の PNG 画像バイト列。
+/// 戻り値: デコードされた画像の幅・高さを表す [Size]。
 Future<Size> _decodePngSize(Uint8List bytes) async {
   final codec = await ui.instantiateImageCodec(bytes);
   final frame = await codec.getNextFrame();
@@ -39,6 +48,9 @@ Future<Size> _decodePngSize(Uint8List bytes) async {
   return size;
 }
 
+/// テスト用のサンプル注文レコード一覧を返す。
+///
+/// 戻り値: トラック注文 1 件を含む [OrderRecord] のリスト。
 List<OrderRecord> _sampleOrders() {
   return [
     OrderRecord(
@@ -63,6 +75,7 @@ List<OrderRecord> _sampleOrders() {
   ];
 }
 
+/// 利用履歴分割登録機能（座標パース・JSON抽出・画像切り抜き・画面表示）のテストを実行する。
 void main() {
   group('NormalizedCropRect.fromBox2d', () {
     test('parses 0..1000 integer coordinates with vertical padding and full-width snap', () {

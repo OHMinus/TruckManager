@@ -25,11 +25,20 @@ class _StubPdfService extends Fake implements PdfService {
   final String tmpDir;
   int _counter = 0;
 
+  /// PDF内容ごとのスタブ請求書マップと一時ディレクトリを指定して初期化する。
+  ///
+  /// - [invoicesByFileContent]: PDFファイル内容文字列をキーとする [InvoiceCapsule] のマップ。
+  /// - [tmpDir]: ダミーの透かし画像を書き出す一時ディレクトリパス。
   _StubPdfService({
     required this.invoicesByFileContent,
     required this.tmpDir,
   });
 
+  /// PDFファイル内容に対応するスタブの [InvoiceCapsule] を複製して返す。
+  ///
+  /// - [sourcePdf]: 読み込み元のテスト用PDFファイル。
+  /// - [amountBorder]: 金額の閾値（スタブでは未使用）。
+  /// 戻り値: マップから取得したテンプレートを複製した [InvoiceCapsule]。
   @override
   Future<InvoiceCapsule> ExtractInvoiceCapsule(
     File sourcePdf, {
@@ -47,6 +56,12 @@ class _StubPdfService extends Fake implements PdfService {
     );
   }
 
+  /// ダミーのJPEGファイルを生成し、そのパスを請求書に設定して返す。
+  ///
+  /// - [sourcePdf]: 元のPDFファイル。
+  /// - [shift]: 透かし情報として使用するシフトデータ。
+  /// - [invoice]: 画像パスを設定する対象の [InvoiceCapsule]。
+  /// 戻り値: `invoiceImgPath` を設定した [InvoiceCapsule]。
   @override
   Future<InvoiceCapsule> processToJpgWithWatermark(
     File sourcePdf,
@@ -62,6 +77,11 @@ class _StubPdfService extends Fake implements PdfService {
 }
 
 class _StubGDriveService extends Fake implements GDriveService {
+  /// Google Drive へのアップロードを模擬し、ダミーの閲覧URLを返す。
+  ///
+  /// - [name]: アップロードするファイル名。
+  /// - [file]: アップロード対象のファイル。
+  /// 戻り値: ファイル名を含むダミーの Google Drive URL。
   @override
   Future<String> uploadFile({
     required String name,
@@ -74,9 +94,17 @@ class _StubGDriveService extends Fake implements GDriveService {
 class _InMemoryFirestoreService extends FirestoreService {
   final Map<String, Map<String, Map<String, dynamic>>> store;
 
+  /// インメモリのドキュメントマップを指定してテスト用 Firestore サービスを初期化する。
+  ///
+  /// - [store]: コレクションIDをキーとするテスト用ドキュメントストア。
   _InMemoryFirestoreService(this.store)
       : super(null, 'test-project', '(default)');
 
+  /// 指定されたコレクションとドキュメントIDに一致するドキュメントを取得する。
+  ///
+  /// - [collectionId]: コレクションID。
+  /// - [docId]: ドキュメントID。
+  /// 戻り値: 存在する場合はドキュメントのコピー、存在しない場合は `null`。
   @override
   Future<Map<String, dynamic>?> getDocument({
     required String collectionId,
@@ -86,6 +114,12 @@ class _InMemoryFirestoreService extends FirestoreService {
     return doc == null ? null : Map<String, dynamic>.from(doc);
   }
 
+  /// フィールド等値フィルタに一致するドキュメントをインメモリストアから検索する。
+  ///
+  /// - [collectionId]: 検索対象のコレクションID。
+  /// - [filter]: フィールド等値フィルタ。
+  /// - [limit]: 取得件数の上限。
+  /// 戻り値: 条件に一致したドキュメントのマップリスト。
   @override
   Future<List<Map<String, dynamic>>> queryDocuments({
     required String collectionId,
@@ -113,6 +147,12 @@ class _InMemoryFirestoreService extends FirestoreService {
     return matched;
   }
 
+  /// ドキュメントをインメモリストアにマージ保存する。
+  ///
+  /// - [collectionId]: 保存先のコレクションID。
+  /// - [docId]: 保存先のドキュメントID。
+  /// - [data]: 保存するフィールドデータ。
+  /// - [fieldsToDelete]: 削除対象フィールド名一覧（スタブでは未使用）。
   @override
   Future<void> saveDocument({
     required String collectionId,
@@ -131,31 +171,61 @@ class _StubGmailService implements GmailService {
   final Map<String, gmail.Message> detailsById;
   final Map<String, List<int>> attachmentBytesByMessageId;
 
+  /// テスト用メール一覧・詳細・添付ファイルデータを指定してスタブ Gmail サービスを初期化する。
+  ///
+  /// - [messages]: 検索結果として返すメール一覧。
+  /// - [detailsById]: メッセージIDをキーとするメール詳細マップ。
+  /// - [attachmentBytesByMessageId]: メッセージIDをキーとする添付バイト列マップ。
   _StubGmailService({
     required this.messages,
     required this.detailsById,
     required this.attachmentBytesByMessageId,
   });
 
+  /// Gmail サービスの初期化を模擬する（何もしない）。
   @override
   Future<void> initialize() async {}
 
+  /// 事前に設定されたメール一覧を返す。
+  ///
+  /// - [query]: 検索クエリ（スタブでは未使用）。
+  /// 戻り値: スタブに設定された [gmail.Message] のリスト。
   @override
   Future<List<gmail.Message>> fetchMessageList(String query) async => messages;
 
+  /// 指定されたメッセージIDのメール詳細を返す。
+  ///
+  /// - [id]: メッセージID。
+  /// 戻り値: 対応する [gmail.Message] 詳細。
   @override
   Future<gmail.Message> getMessageDetails(String id) async => detailsById[id]!;
 
+  /// 指定されたメッセージの添付ファイルバイト列を返す。
+  ///
+  /// - [messageId]: メッセージID。
+  /// - [attachmentId]: 添付ファイルID（スタブでは未使用）。
+  /// 戻り値: 添付ファイルのバイト列。
   @override
   Future<List<int>> fetchAttachment(String messageId, String attachmentId) async =>
       attachmentBytesByMessageId[messageId]!;
 
+  /// メールの既読化を模擬する（何もしない）。
+  ///
+  /// - [id]: 既読にするメッセージID。
   @override
   Future<void> markAsRead(String id) async {}
 
+  /// 元の送信者メールアドレスとして固定のテストアドレスを返す。
+  ///
+  /// - [id]: メッセージID。
+  /// 戻り値: テスト用メールアドレス `'tanaka@example.com'`。
   @override
   Future<String?> GetOriginalSender(String id) async => 'tanaka@example.com';
 
+  /// メールのプレーンテキスト本文として空文字列を返す。
+  ///
+  /// - [message]: 対象のメールメッセージ。
+  /// 戻り値: 空文字列 `''`。
   @override
   String? getPlainTextBody(gmail.Message message) => '';
 }
@@ -163,8 +233,15 @@ class _StubGmailService implements GmailService {
 class _StubSpreadSheetService extends Fake implements SpreadSheetService {
   final Map<String, ShiftCapsule> shiftsByDate;
 
+  /// 日付文字列をキーとするシフトマップを指定してスタブを初期化する。
+  ///
+  /// - [shiftsByDate]: `'YYYY-MM-DD'` 形式の日付をキーとする [ShiftCapsule] マップ。
   _StubSpreadSheetService(this.shiftsByDate);
 
+  /// 指定された日付に対応するトラックシフトデータを返す。
+  ///
+  /// - [date]: 検索対象の日付。
+  /// 戻り値: 該当する [ShiftCapsule]、存在しない場合は `null`。
   @override
   Future<ShiftCapsule?> retriveTruckData(DateTime date) async {
     final key =
@@ -176,6 +253,11 @@ class _StubSpreadSheetService extends Fake implements SpreadSheetService {
 class _CapturingLineNotifyService extends Fake implements LineNotifyService {
   final List<OrderCapsule> capturedOrders = [];
 
+  /// 送信された注文をキャプチャし、各注文を送信済み状態にして返す。
+  ///
+  /// - [orders]: 送信対象の [OrderCapsule] リスト。
+  /// - [altTexts]: ステータス別の代替テキストマップ。
+  /// 戻り値: `isLineSent` を `true` に更新した [OrderCapsule] リスト。
   @override
   Future<List<OrderCapsule>> SendUnsentOrders(
     List<OrderCapsule> orders, {
@@ -196,6 +278,11 @@ class _NoopPaymentSyncWorkflow extends Fake implements PaymentSyncWorkflow {}
 class _NoopDrivePdfReconnectWorkflow extends Fake
     implements DrivePdfReconnectWorkflow {}
 
+/// PDF 添付ファイルを持つテスト用の [gmail.Message] を生成する。
+///
+/// - [id]: メッセージID。
+/// - [filename]: 添付PDFのファイル名。
+/// 戻り値: PDF 添付パートを含む [gmail.Message]。
 gmail.Message _buildEmailDetail(String id, String filename) {
   return gmail.Message()
     ..id = id
@@ -208,6 +295,7 @@ gmail.Message _buildEmailDetail(String id, String filename) {
       ]);
 }
 
+/// Gmail 請求書同期から LINE Flex バブル生成までの統合テストを実行する。
 void main() {
   late Directory tempDir;
   late String bubbleBaseStr;

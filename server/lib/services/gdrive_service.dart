@@ -16,6 +16,16 @@ class DrivePdfFile {
   final String? md5Checksum;
   final int? size;
 
+  /// [DrivePdfFile] インスタンスを生成する。
+  ///
+  /// - [id]: Google Drive 上のファイル ID。
+  /// - [name]: ファイル名。
+  /// - [webViewLink]: ブラウザ閲覧用 URL。
+  /// - [createdTime]: ファイル作成日時（任意）。
+  /// - [modifiedTime]: ファイル最終更新日時（任意）。
+  /// - [parents]: 親フォルダ ID の一覧。
+  /// - [md5Checksum]: ファイルの MD5 チェックサム（任意）。
+  /// - [size]: ファイルサイズ（バイト単位、任意）。
   const DrivePdfFile({
     required this.id,
     required this.name,
@@ -32,10 +42,15 @@ class GDriveService implements StorageService {
   final drive.DriveApi _api;
   final String? _uploadFolderId;
 
-  // Private constructor
+  /// 内部用の [GDriveService] コンストラクタ。
+  ///
+  /// - [_api]: 認証済みの Google Drive API クライアント。
+  /// - [_uploadFolderId]: 既定のアップロード先フォルダ ID。
   GDriveService._(this._api, this._uploadFolderId);
 
-  // Static factory method for asynchronous initialization
+  /// OAuth 認証情報とアップロード先フォルダ ID を読み込み、[GDriveService] を非同期生成する。
+  ///
+  /// 戻り値: 初期化済みの [GDriveService] インスタンス。
   static Future<GDriveService> create() async {
     final String clientIdStr = await AssetLoader.readAsset("OAUTH_ID");
     final String clientSecretStr = await AssetLoader.readAsset("OAUTH_SECRET");
@@ -74,9 +89,16 @@ class GDriveService implements StorageService {
     return GDriveService._(api, uploadFolderId);
   }
 
+  /// [StorageService] の初期化インターフェース実装（[create] で初期化済みのため処理なし）。
   @override
   Future<void> initialize() async {}
 
+  /// ローカルファイルを Google Drive へアップロードし、公開読み取り権限を付与して閲覧用 URL を返す。
+  ///
+  /// - [name]: Google Drive 上に設定するファイル名。
+  /// - [file]: アップロード対象のローカルファイル。
+  /// 戻り値: アップロードされたファイルの `webViewLink` URL。
+  /// 例外: Drive API のアップロードや権限設定に失敗した場合に再スローする。
   @override
   Future<String> uploadFile(
       {required String name, required io.File file}) async {
@@ -119,20 +141,31 @@ class GDriveService implements StorageService {
     }
   }
 
-  /// Google Drive 内の PDF ファイル一覧を取得する（ページネーション対応）
+  /// Google Drive 内のゴミ箱以外の PDF ファイル一覧をページネーションで全件取得する。
+  ///
+  /// - [folderId]: 走査対象を限定するフォルダ ID（省略時は Drive 全体）。
+  /// 戻り値: 取得した [DrivePdfFile] のリスト。
   Future<List<DrivePdfFile>> listPdfFiles({String? folderId}) =>
       _listFilesByMimeQuery(
         mimeQuery: "mimeType = 'application/pdf'",
         folderId: folderId,
       );
 
-  /// Google Drive 内の画像ファイル（JPG/PNG）一覧を取得する（ページネーション対応）
+  /// Google Drive 内のゴミ箱以外の画像ファイル（JPG/PNG）一覧をページネーションで全件取得する。
+  ///
+  /// - [folderId]: 走査対象を限定するフォルダ ID（省略時は Drive 全体）。
+  /// 戻り値: 取得した [DrivePdfFile] のリスト。
   Future<List<DrivePdfFile>> listImageFiles({String? folderId}) =>
       _listFilesByMimeQuery(
         mimeQuery: "(mimeType = 'image/jpeg' or mimeType = 'image/png')",
         folderId: folderId,
       );
 
+  /// 指定された MIME タイプクエリと任意フォルダ条件で Google Drive 内のファイルを全件列挙する。
+  ///
+  /// - [mimeQuery]: Drive API 検索クエリの MIME タイプ条件式。
+  /// - [folderId]: 対象を絞り込む親フォルダ ID（任意）。
+  /// 戻り値: 条件に一致した [DrivePdfFile] のリスト。
   Future<List<DrivePdfFile>> _listFilesByMimeQuery({
     required String mimeQuery,
     String? folderId,
@@ -185,7 +218,10 @@ class GDriveService implements StorageService {
     return results;
   }
 
-  /// ファイルの公開読み取り権限と webViewLink を取得・確保する
+  /// 指定ファイルに誰でも閲覧可能な公開権限を付与し、`webViewLink` を取得して返す。
+  ///
+  /// - [fileId]: 対象の Google Drive ファイル ID。
+  /// 戻り値: ファイルの公開閲覧用 URL。
   Future<String> ensurePublicWebViewLink(String fileId) async {
     try {
       await _api.permissions.create(
@@ -203,7 +239,11 @@ class GDriveService implements StorageService {
     return file.webViewLink ?? 'https://drive.google.com/file/d/$fileId/view';
   }
 
-  /// Google Drive 上のファイルをローカルにダウンロードする
+  /// Google Drive 上のファイルをダウンロードしてローカルファイルへ書き出す。
+  ///
+  /// - [fileId]: ダウンロード元の Google Drive ファイル ID。
+  /// - [destination]: 保存先のローカル [io.File]。
+  /// 戻り値: 書き込み完了後の [destination]。
   Future<io.File> downloadFile({
     required String fileId,
     required io.File destination,
@@ -222,7 +262,9 @@ class GDriveService implements StorageService {
     return destination;
   }
 
-  /// Google Drive 上のファイルをゴミ箱へ移動する
+  /// Google Drive 上の指定ファイルをゴミ箱へ移動する。
+  ///
+  /// - [fileId]: ゴミ箱へ移動する Google Drive ファイル ID。
   Future<void> trashFile(String fileId) async {
     await _api.files.update(
       drive.File()..trashed = true,
