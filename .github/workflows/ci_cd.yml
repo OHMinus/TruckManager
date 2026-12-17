@@ -126,23 +126,16 @@ jobs:
       - name: Build Flutter Web (release)
         working-directory: dart
         env:
-          BASE_URL: ${{ secrets.BASE_URL }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GAS_DRIVE_UPLOAD_URL: ${{ secrets.GAS_DRIVE_UPLOAD_URL }}
-          OAUTH_ID: ${{ secrets.OAUTH_ID }}
-          OAUTH_SECRET: ${{ secrets.OAUTH_SECRET }}
-          G_REFRESH_TOKEN: ${{ secrets.G_REFRESH_TOKEN }}
-          GDRIVE_UPLOAD_FOLDER_ID: ${{ secrets.GDRIVE_UPLOAD_FOLDER_ID }}
+          DART_ENV_CONTENT: ${{ secrets.ENV }}
         run: |
-          flutter build web --release \
-            --dart-define=BASE_URL="${BASE_URL}" \
-            --dart-define=GEMINI_API_KEY="${GEMINI_API_KEY}" \
-            --dart-define=GAS_DRIVE_UPLOAD_URL="${GAS_DRIVE_UPLOAD_URL}" \
-            --dart-define=OAUTH_ID="${OAUTH_ID}" \
-            --dart-define=OAUTH_SECRET="${OAUTH_SECRET}" \
-            --dart-define=G_REFRESH_TOKEN="${G_REFRESH_TOKEN}" \
-            --dart-define=GDRIVE_UPLOAD_FOLDER_ID="${GDRIVE_UPLOAD_FOLDER_ID}" \
-            --dart-define=FIRESTORE_SUB_COLLECTION_NAME=history
+          set -euo pipefail
+          if [ -z "${DART_ENV_CONTENT}" ]; then
+            echo "::error::Secret ENV is empty or not set."
+            exit 1
+          fi
+          trap 'rm -f .env' EXIT
+          printf '%s\n' "${DART_ENV_CONTENT}" > .env
+          flutter build web --release --dart-define-from-file=.env
 
       - name: Upload Flutter Web build artifacts
         uses: actions/upload-artifact@v4
