@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:truck_manager/services/color.dart';
+import 'package:truck_manager/services/line.dart';
 import 'package:uuid/uuid.dart';
 import 'package:path/path.dart' as path;
 import 'package:truck_manager/services/asset_loader.dart';
@@ -300,7 +301,10 @@ class AppService {
                 }
               }
 
-              invoiceOrder.url = "$baseUrl/order/${invoiceOrder.id}";
+              invoiceOrder.url = LineNotifyService.resolveOrderUrl(
+                baseUrl: baseUrl,
+                orderId: invoiceOrder.id,
+              );
 
               final colService = ColorService(_firestore);
               String? eMail = await _gmail.GetOriginalSender(message.id!);

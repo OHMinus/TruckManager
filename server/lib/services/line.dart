@@ -24,14 +24,17 @@ class LineNotifyService {
 
   final String channelAccessToken;
   final Map<State, String> stateTargetMap;
+  final String baseUrl;
 
   LineNotifyService._(
-    this.channelAccessToken,{
+    this.channelAccessToken, {
     Map<State, String>? stateTargetMap,
+    this.baseUrl = '',
   }) : stateTargetMap = stateTargetMap ?? {};
 
   static Future<LineNotifyService> create({
     Map<State, String>? stateTargetMap,
+    String? baseUrl,
   }) async {
     final String channelAccessTokenTmp =
         await AssetLoader.readAsset('LINE_NOTIFY_TOKEN');
@@ -48,9 +51,19 @@ class LineNotifyService {
       }
     }
 
+    String resolvedBaseUrl = (baseUrl ?? '').trim();
+    if (resolvedBaseUrl.isEmpty) {
+      try {
+        resolvedBaseUrl = await AssetLoader.readAsset('BASE_URL');
+      } catch (_) {
+        resolvedBaseUrl = '';
+      }
+    }
+
     return LineNotifyService._(
       channelAccessTokenTmp,
       stateTargetMap: resolvedTargets,
+      baseUrl: normalizeBaseUrl(resolvedBaseUrl),
     );
   }
 
@@ -64,7 +77,7 @@ class LineNotifyService {
   }
 
   /// 値が空またはnullの場合に半角スペースを返すヘルパー関数
-  String _safeValue(String? value) =>
+  static String _safeValue(String? value) =>
       (value == null || value.isEmpty) ? ' ' : value;
 
   /// LINE Flex Message の backgroundColor に使用できる有効な #RRGGBB / #RRGGBBAA 形式へ正規化する
@@ -105,6 +118,84 @@ class LineNotifyService {
     final uri = Uri.tryParse(trimmed);
     if (uri == null || !uri.hasScheme) return false;
     return uri.scheme == 'http' || uri.scheme == 'https';
+  }
+
+  /// BASE_URL を正規化する（前後の空白・末尾スラッシュを除去し、有効な http/https URL のみ返す）
+  static String normalizeBaseUrl(String? value) {
+    final trimmed = (value ?? '').trim().replaceFirst(RegExp(r'/+$'), '');
+    return isValidFlexUri(trimmed) ? trimmed : '';
+  }
+
+  /// OrderCapsule 用の詳細画面 URL を解決する。
+  /// 既存の url が有効ならそれを返し、未設定・不正な場合は baseUrl と orderId から発行する。
+  static String resolveOrderUrl({
+    String? currentUrl,
+    String? baseUrl,
+    required String orderId,
+  }) {
+    if (isValidFlexUri(currentUrl)) {
+      return currentUrl!.trim();
+    }
+    final trimmedId = orderId.trim();
+    if (trimmedId.isEmpty) return '';
+    final normalizedBase = normalizeBaseUrl(baseUrl);
+    if (normalizedBase.isEmpty) return '';
+    return '$normalizedBase/order/${Uri.encodeComponent(trimmedId)}';
+  }
+
+  /// 単一の OrderCapsule から LINE Flex Message のバブル JSON を構築する
+  static Map<String, dynamic> buildOrderBubble(
+    OrderCapsule order,
+    String bubbleBaseStr, {
+    String? baseUrl,
+  }) {
+    String replaced = bubbleBaseStr;
+
+    order.lastUpdated ??= DateTime.now();
+
+    String displayDate = order.date;
+    try {
+      DateTime created = DateTime.parse(order.date);
+      displayDate = "${created.month} / ${created.day}";
+    } catch (e) {
+      print(e);
+    }
+
+    final percentage = normalizePercentage(
+      order.percentage,
+      fallback: '${order.getPercentageValue()}%',
+    );
+    final resolvedUrl = resolveOrderUrl(
+      currentUrl: order.url,
+      baseUrl: baseUrl,
+      orderId: order.id,
+    );
+    final bgColor = normalizeBackgroundColor(order.BGColor);
+
+    replaced = replaced.replaceAll('{{State}}', _safeValue(StateJp[order.state]));
+    replaced = replaced.replaceAll('{{percentage}}', percentage);
+    replaced = replaced.replaceAll('{{date}}', _safeValue(displayDate));
+    replaced = replaced.replaceAll('{{price}}', _safeValue(order.price));
+    replaced = replaced.replaceAll('{{Object}}', _safeValue(order.objectName));
+    replaced = replaced.replaceAll(
+      '{{Last}}',
+      _safeValue("${order.lastUpdated!.month}/${order.lastUpdated!.day}"),
+    );
+    replaced = replaced.replaceAll('{{url}}', _safeValue(resolvedUrl));
+    replaced = replaced.replaceAll('{{reserver}}', _safeValue(order.reserver));
+    replaced = replaced.replaceAll('{{bgColor}}', bgColor);
+
+    Map<String, dynamic> bubble = jsonDecode(replaced) as Map<String, dynamic>;
+
+    // URLが不正（null、空文字、空白のみ、または http/https 以外）か判定
+    if (!isValidFlexUri(resolvedUrl)) {
+      List<dynamic> bodyContents = bubble['body']['contents'];
+      bodyContents.removeWhere(
+        (item) => item['type'] == 'button' || item['type'] == 'separator',
+      );
+    }
+
+    return bubble;
   }
 
   /// 汎用的なテキストメッセージ送信メソッド（エラー通知等に使用）
@@ -229,52 +320,9 @@ class LineNotifyService {
       final String bubbleBaseStr = jsonEncode(fullTemplate['contents'][0]);
 
       // 2. 各オーダーデータをテンプレートに流し込む（マッピング）
-      List<Map<String, dynamic>> carouselContents = orders.map((order) {
-        String replaced = bubbleBaseStr;
-
-        order.lastUpdated ??= DateTime.now();
-
-        String displayDate = order.date;
-        try {
-          DateTime created = DateTime.parse(order.date);
-          displayDate = "${created.month} / ${created.day}";
-        } catch (e) {
-          print(e);
-        }
-
-        // OrderCapsule のプロパティを使って、テンプレートの {{変数}} を置換
-        // _safeValue を使って空文字を防ぐ
-        final percentage = normalizePercentage(
-          order.percentage,
-          fallback: '${order.getPercentageValue()}%',
-        );
-        replaced =
-            replaced.replaceAll('{{State}}', _safeValue(StateJp[order.state]));
-        replaced = replaced.replaceAll('{{percentage}}', percentage);
-        replaced = replaced.replaceAll('{{date}}', _safeValue(displayDate));
-        replaced = replaced.replaceAll('{{price}}', _safeValue(order.price));
-        replaced = replaced.replaceAll('{{Object}}', _safeValue(order.objectName));
-        replaced = replaced.replaceAll(
-            '{{Last}}', _safeValue("${order.lastUpdated!.month}/${order.lastUpdated!.day}"));
-        replaced = replaced.replaceAll('{{url}}', _safeValue(order.url));
-        replaced = replaced.replaceAll('{{reserver}}', _safeValue(order.reserver));
-        replaced = replaced.replaceAll('{{bgColor}}', "#${_safeValue(order.BGColor)}");
-
-        Map<String, dynamic> bubble = jsonDecode(replaced) as Map<String, dynamic>;
-
-        // URLが不正（null、空文字、空白のみ、または http/https 以外）か判定
-        if (!isValidFlexUri(order.url)) {
-          // テンプレートの "body" -> "contents" リストを取得
-          List<dynamic> bodyContents = bubble['body']['contents'];
-          
-          // ボタン要素と、その直前にあるセパレーター（区切り線）を削除する
-          bodyContents.removeWhere((item) => 
-            item['type'] == 'button' || item['type'] == 'separator'
-          );
-        }
-
-        return bubble;
-      }).toList();
+      List<Map<String, dynamic>> carouselContents = orders
+          .map((order) => buildOrderBubble(order, bubbleBaseStr, baseUrl: baseUrl))
+          .toList();
 
       // 3. APIの制限（最大12個）を回避するため、リストを分割して送信
       const int maxBubblesPerCarousel = 10; // 安全マージンを取って10個ずつ（最大12個まで可）
