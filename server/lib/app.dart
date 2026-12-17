@@ -2,6 +2,7 @@ import 'package:googleapis/firestore/v1.dart';
 import 'package:shared/capsules.dart';
 import 'package:truck_manager/services/pdf_service.dart';
 import 'package:truck_manager/services/firestore_service.dart';
+import 'package:truck_manager/services/color.dart';
 import 'package:truck_manager/services/line.dart';
 import 'package:truck_manager/services/notify.dart';
 import 'package:truck_manager/services/asset_loader.dart';
@@ -149,6 +150,48 @@ class App {
         return;
       }
 
+      // BGColor が未設定・不正なカプセル（例: 登録者不明のインボイス等）を補完する
+      final colorService = ColorService(_firestore);
+      final backfilledBgColors = <String, String>{};
+      final parentDocCache = <String, Map<String, dynamic>?>{};
+
+      for (final order in unsentOrders) {
+        if (ColorService.isValidHexColor(order.BGColor)) {
+          continue;
+        }
+        String? parentBGColor;
+        String? parentReserver;
+        final parentId = order.parentOrderId.trim();
+        if (parentId.isNotEmpty) {
+          final parentInMemory = combinedById[parentId];
+          if (parentInMemory != null) {
+            parentBGColor = parentInMemory.BGColor;
+            parentReserver = parentInMemory.reserver;
+          } else {
+            if (!parentDocCache.containsKey(parentId)) {
+              try {
+                parentDocCache[parentId] = await _firestore.getDocument(
+                  collectionId: ordersCollectionId,
+                  docId: parentId,
+                );
+              } catch (_) {
+                parentDocCache[parentId] = null;
+              }
+            }
+            final parentDoc = parentDocCache[parentId];
+            parentBGColor = parentDoc?['BGColor']?.toString();
+            parentReserver = parentDoc?['reserver']?.toString();
+          }
+        }
+
+        order.BGColor = await colorService.resolveOrderBGColor(
+          order,
+          parentBGColor: parentBGColor,
+          parentReserver: parentReserver,
+        );
+        backfilledBgColors[order.id] = order.BGColor;
+      }
+
       final sentOrders = await _line.SendUnsentOrders(unsentOrders);
 
       if (await AssetLoader.isDebug()) {
@@ -162,7 +205,11 @@ class App {
             await _firestore.saveDocument(
               collectionId: targetCol,
               docId: sentOrder.id,
-              data: {'isLineSent': true},
+              data: {
+                'isLineSent': true,
+                if (backfilledBgColors.containsKey(sentOrder.id))
+                  'BGColor': backfilledBgColors[sentOrder.id],
+              },
             );
           }
         }

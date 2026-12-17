@@ -302,14 +302,17 @@ class AppService {
 
               invoiceOrder.url = "$baseUrl/order/${invoiceOrder.id}";
 
-              ColorService colService = await ColorService.Create();
+              final colService = ColorService(_firestore);
               String? eMail = await _gmail.GetOriginalSender(message.id!);
               if (eMail != null) {
                 eMail = eMail.split(" ")[0];
               }
-              HSL color = await colService.GetColor(eMail);
-              color.L = invoiceOrder.getIdealLightness();
-              invoiceOrder.BGColor = color.ToRGBSt();
+              invoiceOrder.BGColor = await colService.resolveOrderBGColor(
+                invoiceOrder,
+                email: eMail,
+                parentBGColor: parentTruckDoc?['BGColor']?.toString(),
+                parentReserver: parentTruckDoc?['reserver']?.toString(),
+              );
 
               final nowIso = DateTime.now().toUtc().toIso8601String();
               final resolvedCompany = invoice.myCompany.trim().isNotEmpty

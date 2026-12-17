@@ -1,7 +1,40 @@
+import 'package:googleapis/firestore/v1.dart';
 import 'package:shared/capsules.dart';
 import 'package:test/test.dart';
 import 'package:truck_manager/services/color.dart';
+import 'package:truck_manager/services/firestore_service.dart';
 import 'package:truck_manager/services/line.dart';
+
+class _FakeFirestoreService extends FirestoreService {
+  final Map<String, Map<String, Map<String, dynamic>>> store;
+
+  _FakeFirestoreService(this.store) : super(null, 'test-project', '(default)');
+
+  @override
+  Future<Map<String, dynamic>?> getDocument({
+    required String collectionId,
+    required String docId,
+  }) async {
+    return store[collectionId]?[docId];
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> queryDocuments({
+    required String collectionId,
+    required Filter filter,
+    int? limit,
+  }) async {
+    final docs = store[collectionId]?.values ?? const Iterable.empty();
+    final fieldPath = filter.fieldFilter?.field?.fieldPath;
+    final targetVal = filter.fieldFilter?.value?.stringValue;
+    if (fieldPath == null || targetVal == null) return [];
+    final matched = docs.where((d) => d[fieldPath]?.toString() == targetVal).toList();
+    if (limit != null && matched.length > limit) {
+      return matched.sublist(0, limit);
+    }
+    return matched;
+  }
+}
 
 void main() {
   group('LineNotifyService.normalizeBackgroundColor', () {
@@ -22,6 +55,32 @@ void main() {
     });
   });
 
+  group('LineNotifyService.normalizePercentage', () {
+    test('returns fallback for empty or invalid percentage values', () {
+      expect(LineNotifyService.normalizePercentage('', fallback: '75%'), '75%');
+      expect(LineNotifyService.normalizePercentage(' ', fallback: '50%'), '50%');
+      expect(LineNotifyService.normalizePercentage('120%', fallback: '75%'), '75%');
+      expect(LineNotifyService.normalizePercentage('abc', fallback: '0%'), '0%');
+    });
+
+    test('accepts valid 0%-100% values', () {
+      expect(LineNotifyService.normalizePercentage('0%'), '0%');
+      expect(LineNotifyService.normalizePercentage(' 75% '), '75%');
+      expect(LineNotifyService.normalizePercentage('100%'), '100%');
+    });
+  });
+
+  group('LineNotifyService.isValidFlexUri', () {
+    test('validates http/https URLs only', () {
+      expect(LineNotifyService.isValidFlexUri('https://example.com/order/1'), isTrue);
+      expect(LineNotifyService.isValidFlexUri('http://example.com'), isTrue);
+      expect(LineNotifyService.isValidFlexUri(''), isFalse);
+      expect(LineNotifyService.isValidFlexUri('   '), isFalse);
+      expect(LineNotifyService.isValidFlexUri('/order/1'), isFalse);
+      expect(LineNotifyService.isValidFlexUri('javascript:alert(1)'), isFalse);
+    });
+  });
+
   group('HSL', () {
     test('always generates valid 6-char hex RGB strings with getIdealLightness', () {
       final hexPattern = RegExp(r'^[0-9A-F]{6}$');
@@ -35,6 +94,102 @@ void main() {
               reason: 'input=$input state=$state produced $rgb');
         }
       }
+    });
+  });
+
+  group('ColorService.resolveOrderBGColor', () {
+    final hexPattern = RegExp(r'^[0-9A-F]{6}$');
+
+    test('preserves already valid BGColor', () async {
+      final fs = _FakeFirestoreService({});
+      final service = ColorService(fs);
+      final order = OrderCapsule(
+        id: 'inv1',
+        capsuleType: 'invoice',
+        state: State.unpaid,
+        BGColor: '#27acb2',
+      );
+      expect(await service.resolveOrderBGColor(order), '27ACB2');
+    });
+
+    test('resolves color from reserver name when email is missing', () async {
+      final fs = _FakeFirestoreService({
+        'user': {
+          'u1': {'name': '田中', 'address': 'tanaka@example.com', 'color': 'FF0000'},
+          'default': {'name': 'default', 'color': '00FF00'},
+        },
+      });
+      final service = ColorService(fs);
+      final order = OrderCapsule(
+        id: 'inv2',
+        capsuleType: 'invoice',
+        state: State.unpaid,
+        reserver: '田中',
+        BGColor: '',
+      );
+      final resolved = await service.resolveOrderBGColor(order);
+      expect(hexPattern.hasMatch(resolved), isTrue);
+
+      final expectedHsl = HSL.FromRGBSt('FF0000');
+      expectedHsl.L = order.getIdealLightness();
+      expect(resolved, expectedHsl.ToRGBSt());
+    });
+
+    test('falls back to parentBGColor when no user matches', () async {
+      final fs = _FakeFirestoreService({
+        'user': {
+          'default': {'name': 'default', 'color': '00FF00'},
+        },
+      });
+      final service = ColorService(fs);
+      final order = OrderCapsule(
+        id: 'inv3',
+        capsuleType: 'invoice',
+        state: State.unpaid,
+        reserver: '',
+        BGColor: '',
+      );
+      final resolved = await service.resolveOrderBGColor(
+        order,
+        parentBGColor: '0000FF',
+      );
+      final expectedHsl = HSL.FromRGBSt('0000FF');
+      expectedHsl.L = order.getIdealLightness();
+      expect(resolved, expectedHsl.ToRGBSt());
+    });
+
+    test('falls back to user/default when invoice has no registrant or parent', () async {
+      final fs = _FakeFirestoreService({
+        'user': {
+          'default': {'name': 'default', 'color': '27ACB2'},
+        },
+      });
+      final service = ColorService(fs);
+      final order = OrderCapsule(
+        id: 'inv4',
+        capsuleType: 'invoice',
+        state: State.unpaid,
+        reserver: '',
+        BGColor: '',
+      );
+      final resolved = await service.resolveOrderBGColor(order);
+      final expectedHsl = HSL.FromRGBSt('27ACB2');
+      expectedHsl.L = order.getIdealLightness();
+      expect(resolved, expectedHsl.ToRGBSt());
+    });
+
+    test('returns valid fallback even when user collection is completely empty', () async {
+      final fs = _FakeFirestoreService({});
+      final service = ColorService(fs);
+      final order = OrderCapsule(
+        id: 'inv5',
+        capsuleType: 'invoice',
+        state: State.unknown,
+        reserver: '',
+        BGColor: '',
+      );
+      final resolved = await service.resolveOrderBGColor(order);
+      expect(hexPattern.hasMatch(resolved), isTrue);
     });
   });
 
