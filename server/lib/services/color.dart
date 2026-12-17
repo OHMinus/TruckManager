@@ -110,14 +110,86 @@ class ColorService {
     return ColorService(firestore);
   }
 
+  static bool isValidHexColor(String? value) {
+    final cleaned = (value ?? '').trim().replaceFirst('#', '').trim();
+    return RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(cleaned);
+  }
+
+  static String? normalizeHex6(String? value) {
+    final cleaned = (value ?? '').trim().replaceFirst('#', '').trim();
+    if (RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(cleaned)) {
+      return cleaned.toUpperCase();
+    }
+    return null;
+  }
+
   Future<String> GetColorSt(String? mail) async {
-    UserService userService = await UserService.Create();
-    UserCapsule user = await userService.GetUser(mail);
+    final userService = UserService(_firestoreService);
+    final user = await userService.GetUser(mail);
     return user.color;
   }
 
   Future<HSL> GetColor(String? mail) async {
     final colorSt = await GetColorSt(mail);
     return HSL.FromRGBSt(colorSt);
+  }
+
+  /// OrderCapsule 用の有効な 6 桁 HEX BGColor を解決する。
+  /// 1. 既に有効な BGColor が設定されていればそれを返す（recomputeFromBase=false の場合）
+  /// 2. email からユーザー色を検索
+  /// 3. order.reserver（または parentReserver）からユーザー色を検索
+  /// 4. parentBGColor が有効ならその色相をベースに使用
+  /// 5. user/default の色（未設定なら 333333）を使用
+  Future<String> resolveOrderBGColor(
+    OrderCapsule order, {
+    String? email,
+    String? parentBGColor,
+    String? parentReserver,
+  }) async {
+    final existing = normalizeHex6(order.BGColor);
+    if (existing != null) {
+      return existing;
+    }
+
+    final userService = UserService(_firestoreService);
+    String? baseColor;
+
+    final byEmail = await userService.findUserByEmail(email);
+    if (byEmail != null && isValidHexColor(byEmail.color)) {
+      baseColor = byEmail.color;
+    }
+
+    if (baseColor == null) {
+      final byReserver = await userService.findUserByName(order.reserver);
+      if (byReserver != null && isValidHexColor(byReserver.color)) {
+        baseColor = byReserver.color;
+      }
+    }
+
+    if (baseColor == null &&
+        parentReserver != null &&
+        parentReserver.trim().isNotEmpty &&
+        parentReserver.trim() != order.reserver.trim()) {
+      final byParentReserver = await userService.findUserByName(parentReserver);
+      if (byParentReserver != null && isValidHexColor(byParentReserver.color)) {
+        baseColor = byParentReserver.color;
+      }
+    }
+
+    if (baseColor == null && isValidHexColor(parentBGColor)) {
+      baseColor = parentBGColor;
+    }
+
+    if (baseColor == null) {
+      final defaultUser = await userService.getDefaultUser();
+      baseColor = defaultUser.color;
+    }
+
+    final hsl = HSL.FromRGBSt(baseColor);
+    final idealL = order.getIdealLightness();
+    if (idealL > 0) {
+      hsl.L = idealL;
+    }
+    return hsl.ToRGBSt();
   }
 }

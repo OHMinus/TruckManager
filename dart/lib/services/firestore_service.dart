@@ -792,6 +792,68 @@ class FirestoreService {
     return candidates;
   }
 
+  static String? _normalizeHex6(String? value) {
+    final cleaned = (value ?? '').trim().replaceFirst('#', '').trim();
+    if (RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(cleaned)) {
+      return cleaned.toUpperCase();
+    }
+    return null;
+  }
+
+  /// カプセル保存時に有効な 6 桁 HEX BGColor を解決する（空文字保存による LINE 送信エラーを防止）
+  Future<String> _resolveBGColorForOrder({
+    String currentBGColor = '',
+    String parentOrderId = '',
+    String reserver = '',
+    String fallback = '27ACB2',
+  }) async {
+    final direct = _normalizeHex6(currentBGColor);
+    if (direct != null) return direct;
+
+    String effectiveReserver = reserver.trim();
+    String? parentColor;
+
+    final trimmedParent = parentOrderId.trim();
+    if (trimmedParent.isNotEmpty) {
+      try {
+        final parentSnap =
+            await _firestore.collection(ordersCollection).doc(trimmedParent).get();
+        final parentData = parentSnap.data();
+        if (parentData != null) {
+          parentColor = _normalizeHex6(parentData['BGColor']?.toString());
+          if (effectiveReserver.isEmpty) {
+            effectiveReserver = parentData['reserver']?.toString().trim() ?? '';
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (effectiveReserver.isNotEmpty && effectiveReserver != '予約者が不明です') {
+      try {
+        final userSnap = await _firestore
+            .collection('user')
+            .where('name', isEqualTo: effectiveReserver)
+            .limit(1)
+            .get();
+        if (userSnap.docs.isNotEmpty) {
+          final userColor =
+              _normalizeHex6(userSnap.docs.first.data()['color']?.toString());
+          if (userColor != null) return userColor;
+        }
+      } catch (_) {}
+    }
+
+    if (parentColor != null) return parentColor;
+
+    try {
+      final defaultSnap = await _firestore.collection('user').doc('default').get();
+      final defaultColor = _normalizeHex6(defaultSnap.data()?['color']?.toString());
+      if (defaultColor != null) return defaultColor;
+    } catch (_) {}
+
+    return fallback;
+  }
+
   /// 請求書・領収書カプセルを `invoices` コレクションへ保存（または更新）し、親トラック予約がある場合は双方向に連携する
   Future<String> saveInvoiceAndLinkToOrder({
     String? existingOrderId,
@@ -820,20 +882,33 @@ class FirestoreService {
 
     bool shouldResetLineSent = isNew;
     bool legacyCopyInOrdersExists = false;
+    String existingBGColor = '';
     if (!isNew) {
       final existingSnap = await docRef.get();
-      String? prevState = existingSnap.data()?['state']?.toString();
+      final existingData = existingSnap.data();
+      String? prevState = existingData?['state']?.toString();
+      existingBGColor = existingData?['BGColor']?.toString() ?? '';
       final legacyOrdersRef =
           _firestore.collection(ordersCollection).doc(docId);
       final legacySnap = await legacyOrdersRef.get();
       if (legacySnap.exists) {
         legacyCopyInOrdersExists = true;
         prevState ??= legacySnap.data()?['state']?.toString();
+        if (existingBGColor.trim().isEmpty) {
+          existingBGColor = legacySnap.data()?['BGColor']?.toString() ?? '';
+        }
       }
       if (isPaid && prevState != State.paid.name) {
         shouldResetLineSent = true;
       }
     }
+
+    final resolvedBGColor = await _resolveBGColorForOrder(
+      currentBGColor:
+          order.BGColor.trim().isNotEmpty ? order.BGColor : existingBGColor,
+      parentOrderId: effectiveParentId,
+      reserver: order.reserver,
+    );
 
     final data = <String, dynamic>{
       'id': docId,
@@ -859,10 +934,11 @@ class FirestoreService {
       'invoiceImgPath': invoice.invoiceImgPath,
       'relatedOrderId': effectiveParentId,
       if (shouldResetLineSent) 'isLineSent': false,
+      if (isNew || _normalizeHex6(existingBGColor) == null)
+        'BGColor': resolvedBGColor,
       if (isNew) ...{
         'createdAt': nowIso,
         'url': order.url,
-        'BGColor': order.BGColor,
         'relatedInvoiceIds': <String>[],
       },
       if (imageUrl != null && imageUrl.isNotEmpty) 'imageUrl': imageUrl,
@@ -1181,6 +1257,10 @@ class FirestoreService {
         ? '0%'
         : '${(state.index / (State.values.length - 1) * 100).toInt()}%';
 
+    final resolvedBGColor = await _resolveBGColorForOrder(
+      reserver: reserver,
+    );
+
     final data = <String, dynamic>{
       'id': newId,
       'state': state.name,
@@ -1192,7 +1272,7 @@ class FirestoreService {
       'createdAt': nowIso,
       'url': '',
       'reserver': reserver.trim(),
-      'BGColor': '',
+      'BGColor': resolvedBGColor,
       'isLineSent': false,
       'parentOrderId': '',
       'relatedInvoiceIds': <String>[],
@@ -1273,6 +1353,10 @@ class FirestoreService {
         effectiveReceiptUrl != null ||
         targetRentacarInvoiceId != null;
 
+    final resolvedTruckBGColor = isNew
+        ? await _resolveBGColorForOrder(reserver: reserver)
+        : '';
+
     final data = <String, dynamic>{
       'id': docId,
       'state': state.name,
@@ -1289,7 +1373,7 @@ class FirestoreService {
       if (isNew) ...{
         'createdAt': nowIso,
         'url': '',
-        'BGColor': '',
+        'BGColor': resolvedTruckBGColor,
         'parentOrderId': '',
         'relatedInvoiceIds': <String>[],
       },

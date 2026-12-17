@@ -82,6 +82,31 @@ class LineNotifyService {
     return fallback;
   }
 
+  /// LINE Flex Message の width に使用できる有効なパーセンテージ（例: 0%〜100%）へ正規化する
+  static String normalizePercentage(
+    String? value, {
+    String fallback = '0%',
+  }) {
+    final trimmed = (value ?? '').trim();
+    final match = RegExp(r'^(\d{1,3})%$').firstMatch(trimmed);
+    if (match != null) {
+      final numVal = int.tryParse(match.group(1)!);
+      if (numVal != null && numVal >= 0 && numVal <= 100) {
+        return '$numVal%';
+      }
+    }
+    return fallback;
+  }
+
+  /// LINE Flex Message の uri アクションに使用できる有効な URL か判定する
+  static bool isValidFlexUri(String? value) {
+    final trimmed = (value ?? '').trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasScheme) return false;
+    return uri.scheme == 'http' || uri.scheme == 'https';
+  }
+
   /// 汎用的なテキストメッセージ送信メソッド（エラー通知等に使用）
   Future<String> sendTextMessage({
     required String text,
@@ -219,10 +244,13 @@ class LineNotifyService {
 
         // OrderCapsule のプロパティを使って、テンプレートの {{変数}} を置換
         // _safeValue を使って空文字を防ぐ
+        final percentage = normalizePercentage(
+          order.percentage,
+          fallback: '${order.getPercentageValue()}%',
+        );
         replaced =
             replaced.replaceAll('{{State}}', _safeValue(StateJp[order.state]));
-        replaced =
-            replaced.replaceAll('{{percentage}}', _safeValue(order.percentage));
+        replaced = replaced.replaceAll('{{percentage}}', percentage);
         replaced = replaced.replaceAll('{{date}}', _safeValue(displayDate));
         replaced = replaced.replaceAll('{{price}}', _safeValue(order.price));
         replaced = replaced.replaceAll('{{Object}}', _safeValue(order.objectName));
@@ -234,8 +262,8 @@ class LineNotifyService {
 
         Map<String, dynamic> bubble = jsonDecode(replaced) as Map<String, dynamic>;
 
-        // URLが不正（null、空文字、または空白のみ）か判定
-        if (order.url.trim().isEmpty) {
+        // URLが不正（null、空文字、空白のみ、または http/https 以外）か判定
+        if (!isValidFlexUri(order.url)) {
           // テンプレートの "body" -> "contents" リストを取得
           List<dynamic> bodyContents = bubble['body']['contents'];
           
