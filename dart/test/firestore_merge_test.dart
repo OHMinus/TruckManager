@@ -248,4 +248,47 @@ void main() {
       expect(candidates.last.matchReasons, ['日時一致']);
     });
   });
+
+  group('FirestoreService.resolveOrderUrl', () {
+    test('preserves valid existing http/https url', () {
+      expect(
+        FirestoreService.resolveOrderUrl(
+          currentUrl: 'https://example.app/order/abc',
+          docId: 'abc',
+          baseUrlOverride: 'https://other.app',
+        ),
+        'https://example.app/order/abc',
+      );
+    });
+
+    test('builds url from baseUrlOverride and docId when currentUrl is empty', () {
+      expect(
+        FirestoreService.resolveOrderUrl(
+          currentUrl: '',
+          docId: 'rcpt-123',
+          baseUrlOverride: 'https://cuwo-order-manager.web.app/',
+        ),
+        'https://cuwo-order-manager.web.app/order/rcpt-123',
+      );
+    });
+
+    test('returns empty string when docId is empty or baseUrl is invalid', () {
+      expect(
+        FirestoreService.resolveOrderUrl(
+          currentUrl: '',
+          docId: '',
+          baseUrlOverride: 'https://cuwo-order-manager.web.app',
+        ),
+        '',
+      );
+      expect(
+        FirestoreService.resolveOrderUrl(
+          currentUrl: '',
+          docId: 'rcpt-123',
+          baseUrlOverride: 'invalid-url',
+        ),
+        '',
+      );
+    });
+  });
 }

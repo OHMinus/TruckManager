@@ -4,6 +4,7 @@ import 'package:truck_manager/services/notify.dart';
 import 'package:truck_manager/services/firestore_service.dart';
 import 'package:shared/capsules.dart';
 import 'package:truck_manager/services/color.dart';
+import 'package:truck_manager/services/line.dart';
 import 'package:truck_manager/services/spread_sheet.dart';
 import 'package:uuid/uuid.dart';
 import 'package:intl/intl.dart';
@@ -141,7 +142,10 @@ class RentACarWorkflow {
           reserver: parsedData['お名前'] ?? '',
           lastUpdated: DateTime.now(),
           price: '不明',
-          url: "$baseUrl/order/$resolvedId",
+          url: LineNotifyService.resolveOrderUrl(
+            baseUrl: baseUrl,
+            orderId: resolvedId,
+          ),
           id: resolvedId,
           relatedInvoiceIds: preservedRelatedInvoiceIds,
           capsuleType: 'truck',

@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:googleapis/firestore/v1.dart';
 import 'package:shared/capsules.dart';
 import 'package:test/test.dart';
@@ -78,6 +81,128 @@ void main() {
       expect(LineNotifyService.isValidFlexUri('   '), isFalse);
       expect(LineNotifyService.isValidFlexUri('/order/1'), isFalse);
       expect(LineNotifyService.isValidFlexUri('javascript:alert(1)'), isFalse);
+    });
+  });
+
+  group('LineNotifyService.resolveOrderUrl', () {
+    test('normalizes base URL by removing trailing slashes', () {
+      expect(
+        LineNotifyService.normalizeBaseUrl('https://example.app///'),
+        'https://example.app',
+      );
+      expect(LineNotifyService.normalizeBaseUrl('not-a-url'), '');
+      expect(LineNotifyService.normalizeBaseUrl(''), '');
+    });
+
+    test('preserves valid existing url', () {
+      expect(
+        LineNotifyService.resolveOrderUrl(
+          currentUrl: 'https://custom.app/order/abc',
+          baseUrl: 'https://example.app',
+          orderId: 'abc',
+        ),
+        'https://custom.app/order/abc',
+      );
+    });
+
+    test('builds url from baseUrl and orderId when currentUrl is empty or invalid', () {
+      expect(
+        LineNotifyService.resolveOrderUrl(
+          currentUrl: '',
+          baseUrl: 'https://example.app/',
+          orderId: 'receipt-123',
+        ),
+        'https://example.app/order/receipt-123',
+      );
+      expect(
+        LineNotifyService.resolveOrderUrl(
+          currentUrl: '/order/receipt-123',
+          baseUrl: 'https://example.app',
+          orderId: 'receipt-123',
+        ),
+        'https://example.app/order/receipt-123',
+      );
+    });
+
+    test('returns empty string when neither currentUrl nor baseUrl/orderId is usable', () {
+      expect(
+        LineNotifyService.resolveOrderUrl(
+          currentUrl: '',
+          baseUrl: '',
+          orderId: 'receipt-123',
+        ),
+        '',
+      );
+      expect(
+        LineNotifyService.resolveOrderUrl(
+          currentUrl: '',
+          baseUrl: 'https://example.app',
+          orderId: '',
+        ),
+        '',
+      );
+    });
+  });
+
+  group('LineNotifyService.buildOrderBubble', () {
+    late String bubbleBaseStr;
+
+    setUpAll(() async {
+      final templateStr = await File('assets/template.json').readAsString();
+      final fullTemplate = jsonDecode(templateStr) as Map<String, dynamic>;
+      bubbleBaseStr = jsonEncode(fullTemplate['contents'][0]);
+    });
+
+    test('issues uri button for receipt invoice when url is empty but baseUrl is provided', () {
+      final receipt = OrderCapsule(
+        id: 'rcpt-001',
+        capsuleType: 'invoice',
+        state: State.paid,
+        percentage: '100%',
+        date: '2026-12-17',
+        price: '12000',
+        objectName: 'ENEOS 領収書',
+        reserver: '田中',
+        BGColor: '27ACB2',
+        url: '',
+      );
+
+      final bubble = LineNotifyService.buildOrderBubble(
+        receipt,
+        bubbleBaseStr,
+        baseUrl: 'https://cuwo-order-manager.web.app/',
+      );
+
+      final bodyContents = bubble['body']['contents'] as List<dynamic>;
+      final buttons = bodyContents.where((e) => e['type'] == 'button').toList();
+      expect(buttons, hasLength(1));
+      expect(
+        buttons.first['action']['uri'],
+        'https://cuwo-order-manager.web.app/order/rcpt-001',
+      );
+      expect(bubble['header']['backgroundColor'], '#27ACB2');
+    });
+
+    test('removes button and separator when both url and baseUrl are missing', () {
+      final receipt = OrderCapsule(
+        id: 'rcpt-002',
+        capsuleType: 'invoice',
+        state: State.paid,
+        date: '2026-12-17',
+        price: '5000',
+        objectName: '領収書',
+        url: '',
+      );
+
+      final bubble = LineNotifyService.buildOrderBubble(
+        receipt,
+        bubbleBaseStr,
+        baseUrl: '',
+      );
+
+      final bodyContents = bubble['body']['contents'] as List<dynamic>;
+      expect(bodyContents.any((e) => e['type'] == 'button'), isFalse);
+      expect(bodyContents.any((e) => e['type'] == 'separator'), isFalse);
     });
   });
 

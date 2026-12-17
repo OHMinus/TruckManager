@@ -792,6 +792,59 @@ class FirestoreService {
     return candidates;
   }
 
+  static bool _isValidHttpUrl(String? value) {
+    final trimmed = (value ?? '').trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return false;
+    return uri.scheme == 'http' || uri.scheme == 'https';
+  }
+
+  static bool _isLocalHost(String host) {
+    final normalized = host.trim().toLowerCase();
+    return normalized == 'localhost' ||
+        normalized == '127.0.0.1' ||
+        normalized == '::1' ||
+        normalized == '0.0.0.0';
+  }
+
+  static String _resolveRuntimeWebOrigin() {
+    try {
+      final base = Uri.base;
+      if ((base.scheme == 'http' || base.scheme == 'https') &&
+          base.host.isNotEmpty &&
+          !_isLocalHost(base.host)) {
+        return base.origin;
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  /// カプセル詳細ページの URL を解決する（LINE Flex Message 等のリンク発行用）
+  static String resolveOrderUrl({
+    String? currentUrl,
+    required String docId,
+    String? baseUrlOverride,
+  }) {
+    if (_isValidHttpUrl(currentUrl)) {
+      return currentUrl!.trim();
+    }
+    final trimmedId = docId.trim();
+    if (trimmedId.isEmpty) return '';
+
+    final configuredBase = (baseUrlOverride ??
+            const String.fromEnvironment('BASE_URL', defaultValue: ''))
+        .replaceAll('"', '')
+        .trim();
+    final baseCandidate = configuredBase.isNotEmpty
+        ? configuredBase
+        : _resolveRuntimeWebOrigin();
+    if (!_isValidHttpUrl(baseCandidate)) return '';
+
+    final normalizedBase = baseCandidate.replaceFirst(RegExp(r'/+$'), '');
+    return '$normalizedBase/order/${Uri.encodeComponent(trimmedId)}';
+  }
+
   static String? _normalizeHex6(String? value) {
     final cleaned = (value ?? '').trim().replaceFirst('#', '').trim();
     if (RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(cleaned)) {
@@ -883,11 +936,13 @@ class FirestoreService {
     bool shouldResetLineSent = isNew;
     bool legacyCopyInOrdersExists = false;
     String existingBGColor = '';
+    String existingUrl = '';
     if (!isNew) {
       final existingSnap = await docRef.get();
       final existingData = existingSnap.data();
       String? prevState = existingData?['state']?.toString();
       existingBGColor = existingData?['BGColor']?.toString() ?? '';
+      existingUrl = existingData?['url']?.toString() ?? '';
       final legacyOrdersRef =
           _firestore.collection(ordersCollection).doc(docId);
       final legacySnap = await legacyOrdersRef.get();
@@ -896,6 +951,9 @@ class FirestoreService {
         prevState ??= legacySnap.data()?['state']?.toString();
         if (existingBGColor.trim().isEmpty) {
           existingBGColor = legacySnap.data()?['BGColor']?.toString() ?? '';
+        }
+        if (existingUrl.trim().isEmpty) {
+          existingUrl = legacySnap.data()?['url']?.toString() ?? '';
         }
       }
       if (isPaid && prevState != State.paid.name) {
@@ -908,6 +966,10 @@ class FirestoreService {
           order.BGColor.trim().isNotEmpty ? order.BGColor : existingBGColor,
       parentOrderId: effectiveParentId,
       reserver: order.reserver,
+    );
+    final resolvedUrl = resolveOrderUrl(
+      currentUrl: order.url.trim().isNotEmpty ? order.url : existingUrl,
+      docId: docId,
     );
 
     final data = <String, dynamic>{
@@ -936,9 +998,10 @@ class FirestoreService {
       if (shouldResetLineSent) 'isLineSent': false,
       if (isNew || _normalizeHex6(existingBGColor) == null)
         'BGColor': resolvedBGColor,
+      if (isNew || (!_isValidHttpUrl(existingUrl) && resolvedUrl.isNotEmpty))
+        'url': resolvedUrl,
       if (isNew) ...{
         'createdAt': nowIso,
-        'url': order.url,
         'relatedInvoiceIds': <String>[],
       },
       if (imageUrl != null && imageUrl.isNotEmpty) 'imageUrl': imageUrl,
@@ -1270,7 +1333,7 @@ class FirestoreService {
       'objectName': objectName.trim(),
       'lastUpdated': nowIso,
       'createdAt': nowIso,
-      'url': '',
+      'url': resolveOrderUrl(docId: newId),
       'reserver': reserver.trim(),
       'BGColor': resolvedBGColor,
       'isLineSent': false,
@@ -1333,11 +1396,13 @@ class FirestoreService {
             ? existingRentacarInvoiceId!.trim()
             : null;
     bool shouldResetLineSent = isNew;
+    String existingUrl = '';
 
     if (!isNew) {
       final existingSnap = await docRef.get();
       final existingData = existingSnap.data();
       final prevState = existingData?['state']?.toString();
+      existingUrl = existingData?['url']?.toString() ?? '';
       if (state == State.paid && prevState != State.paid.name) {
         shouldResetLineSent = true;
       }
@@ -1356,6 +1421,10 @@ class FirestoreService {
     final resolvedTruckBGColor = isNew
         ? await _resolveBGColorForOrder(reserver: reserver)
         : '';
+    final resolvedTruckUrl = resolveOrderUrl(
+      currentUrl: existingUrl,
+      docId: docId,
+    );
 
     final data = <String, dynamic>{
       'id': docId,
@@ -1370,9 +1439,11 @@ class FirestoreService {
       'reserver': reserver.trim(),
       'capsuleType': 'truck',
       if (shouldResetLineSent) 'isLineSent': false,
+      if (isNew ||
+          (!_isValidHttpUrl(existingUrl) && resolvedTruckUrl.isNotEmpty))
+        'url': resolvedTruckUrl,
       if (isNew) ...{
         'createdAt': nowIso,
-        'url': '',
         'BGColor': resolvedTruckBGColor,
         'parentOrderId': '',
         'relatedInvoiceIds': <String>[],

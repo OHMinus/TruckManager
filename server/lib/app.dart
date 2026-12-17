@@ -150,12 +150,27 @@ class App {
         return;
       }
 
-      // BGColor が未設定・不正なカプセル（例: 登録者不明のインボイス等）を補完する
+      // BGColor・URL が未設定・不正なカプセル（例: Web から登録した領収書や登録者不明のインボイス等）を補完する
+      final baseUrl = await _readAssetOrDefault('BASE_URL', '');
       final colorService = ColorService(_firestore);
       final backfilledBgColors = <String, String>{};
+      final backfilledUrls = <String, String>{};
       final parentDocCache = <String, Map<String, dynamic>?>{};
 
       for (final order in unsentOrders) {
+        if (!LineNotifyService.isValidFlexUri(order.url) &&
+            order.id.trim().isNotEmpty) {
+          final resolvedUrl = LineNotifyService.resolveOrderUrl(
+            currentUrl: order.url,
+            baseUrl: baseUrl,
+            orderId: order.id,
+          );
+          if (LineNotifyService.isValidFlexUri(resolvedUrl)) {
+            order.url = resolvedUrl;
+            backfilledUrls[order.id] = resolvedUrl;
+          }
+        }
+
         if (ColorService.isValidHexColor(order.BGColor)) {
           continue;
         }
@@ -209,6 +224,8 @@ class App {
                 'isLineSent': true,
                 if (backfilledBgColors.containsKey(sentOrder.id))
                   'BGColor': backfilledBgColors[sentOrder.id],
+                if (backfilledUrls.containsKey(sentOrder.id))
+                  'url': backfilledUrls[sentOrder.id],
               },
             );
           }
