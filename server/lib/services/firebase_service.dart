@@ -9,6 +9,7 @@ class FirebaseStorageService implements StorageService {
   storage.StorageApi? _api;
   String? _bucketName;
 
+  /// OAuth 認証情報とプロジェクト ID を読み込み、Firebase Storage API クライアントを初期化する。
   @override
   Future<void> initialize() async {
     final String clientId = await AssetLoader.readAsset("OAUTH_ID");
@@ -32,6 +33,12 @@ class FirebaseStorageService implements StorageService {
     _bucketName = '$projectId.firebasestorage.app';
   }
 
+  /// ローカルの画像ファイルを Firebase Storage バケットへアップロードし、ダウンロード URL を返す。
+  ///
+  /// - [name]: バケット上に保存するオブジェクト名。
+  /// - [file]: アップロード対象のローカルファイル。
+  /// 戻り値: アップロードされたオブジェクトの Firebase Storage 公開 URL。
+  /// 例外: [initialize] が未実行の場合に [StateError] をスローする。
   @override
   Future<String> uploadFile(
       {required String name, required io.File file}) async {

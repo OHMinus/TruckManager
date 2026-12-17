@@ -9,7 +9,9 @@ import 'firestore_service.dart';
 
 bool _registered = false;
 
-/// コンソールからキャッシュを強制リフレッシュするための特殊コマンドを登録する
+/// コンソールおよび DevTools からキャッシュを強制リフレッシュ・参照するための特殊コマンドを登録する。
+///
+/// 二重登録を防ぐため、既に登録済みの場合は何も行わずに終了する。
 void registerConsoleCommands() {
   if (_registered) return;
   _registered = true;

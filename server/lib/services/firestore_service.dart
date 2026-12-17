@@ -8,8 +8,18 @@ class FirestoreService {
   final String _project;
   final String _collection;
 
+  /// [FirestoreService] インスタンスを生成する。
+  ///
+  /// - [_api]: 認証済みの Firestore API クライアント。
+  /// - [_project]: Google Cloud プロジェクト ID。
+  /// - [_collection]: 使用する Firestore データベース名。
   FirestoreService(this._api, this._project, this._collection);
 
+  /// サービスアカウント認証情報を読み込み、[FirestoreService] を非同期生成する。
+  ///
+  /// デバッグ環境ではローカルの認証情報ファイル、本番環境では環境変数 `GOOGLE_SERVICE_CRED` を使用する。
+  /// - [collection]: 接続先の Firestore データベース名。
+  /// 戻り値: 初期化済みの [FirestoreService] インスタンス。
   static Future<FirestoreService> create(String collection) async {
     String credentialsJson;
     if (await AssetLoader.isDebug()) {
@@ -27,6 +37,14 @@ class FirestoreService {
     return FirestoreService(FirestoreApi(client), project, collection);
   }
 
+/// 指定されたコレクション・ドキュメント ID に対してデータを保存し、更新履歴サブコレクションへ記録する。
+///
+/// 既存ドキュメントが存在する場合は部分更新（`patch`）を行い、存在しない場合（404）は新規作成する。
+/// - [collectionId]: 保存先のコレクションパス（サブコレクションパス可）。
+/// - [docId]: ドキュメント ID（`/` は `-` に置換される）。
+/// - [data]: 保存するフィールドのマップ。
+/// - [fieldsToDelete]: ドキュメントから明示的に削除するフィールド名のリスト。
+/// 例外: 404 以外の Firestore API エラーが発生した場合に再スローする。
 Future<void> saveDocument({
     required String collectionId,
     required String docId,
@@ -99,6 +117,9 @@ Future<void> saveDocument({
     );
   }
 
+  /// `invoices` コレクション内のドキュメント一覧を取得してマップのリストとして返す。
+  ///
+  /// 戻り値: 各請求書ドキュメントを変換したマップのリスト。
   Future<List<Map<String, dynamic>>> getAllInvoices() async {
     final parent = 'projects/$_project/databases/$_collection/documents';
     final response =
@@ -113,6 +134,11 @@ Future<void> saveDocument({
     return invoices;
   }
 
+  /// Dart のマップデータを Firestore REST API 用の [Document] オブジェクトへ変換する。
+  ///
+  /// `String`・`int`・`bool` およびそれらの `List` 型に対応する。
+  /// - [data]: 変換元のフィールドマップ。
+  /// 戻り値: 変換後の [Document] インスタンス。
   Document _createDocumentFromMap(Map<String, dynamic> data) {
     final fields = <String, Value>{};
     for (var key in data.keys) {
@@ -139,6 +165,10 @@ Future<void> saveDocument({
     return Document(fields: fields);
   }
 
+  /// Firestore の [Document] オブジェクトを Dart の `Map<String, dynamic>` へ変換する。
+  ///
+  /// - [document]: 変換元の Firestore ドキュメント。
+  /// 戻り値: フィールド名と Dart 値のマッピング。
   Map<String, dynamic> _convertDocumentToMap(Document document) {
     final map = <String, dynamic>{};
     if (document.fields != null) {
@@ -168,6 +198,11 @@ Future<void> saveDocument({
     return map;
   }
 
+  /// 指定されたコレクションとドキュメント ID に対応する単一ドキュメントを取得する。
+  ///
+  /// - [collectionId]: 取得対象のコレクション名。
+  /// - [docId]: 取得対象のドキュメント ID（`/` は `-` に置換される）。
+  /// 戻り値: 取得したドキュメントのマップ。存在しない場合やエラー時は `null`。
   Future<Map<String, dynamic>?> getDocument({
     required String collectionId,
     required String docId,
@@ -185,7 +220,12 @@ Future<void> saveDocument({
     }
   }
 
-  /// 任意のフィルタを受け取ってクエリを実行する
+  /// 任意の Firestore フィルタ条件を指定して構造化クエリを実行する。
+  ///
+  /// - [collectionId]: クエリ対象のコレクション名。
+  /// - [filter]: `where` 句に適用する [Filter] 条件。
+  /// - [limit]: 取得件数の上限（任意）。
+  /// 戻り値: 条件に一致したドキュメントのマップリスト。エラー時は空リストまたは途中までの結果。
   Future<List<Map<String, dynamic>>> queryDocuments({
     required String collectionId,
     required Filter filter,
@@ -218,7 +258,12 @@ Future<void> saveDocument({
     return results;
   }
 
-  /// 指定されたコレクション内の全ドキュメントを取得する（ページネーション対応）
+  /// 指定されたコレクション内の全ドキュメントをページネーションを用いて取得する。
+  ///
+  /// ドキュメントに `id` フィールドが欠落している場合はドキュメントパス末尾の ID を補完する。
+  /// - [collectionId]: 取得対象のコレクションパス。
+  /// - [pageSize]: 1 回の API 呼び出しで取得する最大件数（既定値 `200`）。
+  /// 戻り値: コレクション内の全ドキュメントを変換したマップのリスト。
   Future<List<Map<String, dynamic>>> listAllDocuments({
     required String collectionId,
     int pageSize = 200,
@@ -260,7 +305,10 @@ Future<void> saveDocument({
     return results;
   }
 
-  /// 指定されたドキュメントを削除する
+  /// 指定されたコレクションとドキュメント ID に対応するドキュメントを削除する。
+  ///
+  /// - [collectionId]: 削除対象のコレクションパス。
+  /// - [docId]: 削除対象のドキュメント ID（`/` は `-` に置換される）。
   Future<void> deleteDocument({
     required String collectionId,
     required String docId,

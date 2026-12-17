@@ -13,6 +13,10 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'services/console_commands.dart';
 
 
+/// アプリケーションのエントリーポイント。
+///
+/// Flutter バインディング、コンソールコマンド、Firebase、匿名認証を初期化した後、
+/// [MyApp] を起動する。
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   registerConsoleCommands();
@@ -122,8 +126,16 @@ final GoRouter _router = GoRouter(
 );
 
 class MyApp extends StatelessWidget {
+  /// [MyApp] ウィジェットを生成する。
+  ///
+  /// - [key]: ウィジェットツリー内で識別するためのキー。
   const MyApp({super.key});
 
+  /// MaterialApp とテーマ・ルーティング設定を含むルートウィジェットを構築する。
+  ///
+  /// - [context]: ウィジェットのビルドコンテキスト。
+  ///
+  /// 戻り値: ルーティング設定済みの [MaterialApp] ウィジェット。
   @override
   Widget build(BuildContext context) {
     final colorScheme = ColorScheme.fromSeed(

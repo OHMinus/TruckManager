@@ -8,8 +8,15 @@ class SpreadSheetService {
 
   String spreadsheetId;
 
+  /// 内部用の [SpreadSheetService] コンストラクタ。
+  ///
+  /// - [sheetsApi]: 認証済みの Google Sheets API クライアント。
+  /// - [spreadsheetId]: 操作対象のスプレッドシート ID。
   SpreadSheetService._(this.sheetsApi, this.spreadsheetId);
 
+  /// サービスアカウント認証情報とシート ID を読み込み、[SpreadSheetService] を非同期生成する。
+  ///
+  /// 戻り値: 初期化済みの [SpreadSheetService] インスタンス。
   static Future<SpreadSheetService> create() async {
     final spreadsheetIdTmp = await AssetLoader.readAsset("SHIFT_SHEET_ID");
     String serviceAccountJson;
@@ -30,6 +37,11 @@ class SpreadSheetService {
     return SpreadSheetService._(sheetsApiTmp, spreadsheetIdTmp);
   }
 
+  /// 指定された日付に対応する月別シート（`yyyyM`）からトラック予約・シフト情報を取得する。
+  ///
+  /// - [date]: 検索対象の日付。
+  /// 戻り値: 該当行から生成した [ShiftCapsule]。シートが空の場合は空の [ShiftCapsule]、該当行なしまたはエラー時は `null`。
+  /// 例外: [sheetsApi] が未初期化の場合に [Exception] をスローする。
   Future<ShiftCapsule?> retriveTruckData(DateTime date) async {
     if (sheetsApi == null) throw Exception('APIが初期化されていません。');
 
@@ -77,7 +89,12 @@ class SpreadSheetService {
     return shift;
   }
 
-  /// 日付とヘッダー項目名を指定して、対象セルの値を更新するメソッド
+  /// 指定された日付とヘッダー項目名に一致するセルの値をスプレッドシート上で更新する。
+  ///
+  /// - [date]: 更新対象行の日付（シート名 `yyyyM` の決定にも使用）。
+  /// - [headerName]: 1 行目のヘッダーから検索する列名。
+  /// - [newValue]: セルへ書き込む新しい値。
+  /// 例外: [sheetsApi] が未初期化の場合に [Exception] をスローする。
   Future<void> updateTruckDataByHeader(DateTime date, String headerName, String newValue) async {
     if (sheetsApi == null) throw Exception('APIが初期化されていません。');
 
@@ -156,7 +173,10 @@ class SpreadSheetService {
     }
   }
   
-  /// インデックスからアルファベットへの変換関数
+  /// 0 始まりの列インデックスをスプレッドシートの A1 表記列文字（`A`〜`Z`, `AA`〜）へ変換する。
+  ///
+  /// - [index]: 0 始まりの列インデックス。
+  /// 戻り値: 対応する列アルファベット文字列。
   String columnIndexToLetter(int index) {
     int temp = index;
     String letter = '';

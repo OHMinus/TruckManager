@@ -3,6 +3,17 @@ import 'package:dart/utils/billing_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared/capsules.dart' as model;
 
+/// テスト用の [OrderRecord] インスタンスを生成する。
+///
+/// - [id]: 注文または請求書のドキュメントID。
+/// - [state]: 支払い・予約ステータス。
+/// - [date]: 対象日付文字列。
+/// - [price]: 金額文字列。
+/// - [objectName]: 行事名・案件名。
+/// - [capsuleType]: カプセル種別（`'truck'` または `'invoice'`）。
+/// - [parentOrderId]: 紐づく親トラック注文ID。
+/// - [extraRaw]: 生データマップに追加・上書きする任意フィールド。
+/// 戻り値: 指定された値を持つテスト用 [OrderRecord]。
 OrderRecord makeRecord({
   required String id,
   model.State state = model.State.unpaid,
@@ -38,6 +49,7 @@ OrderRecord makeRecord({
   );
 }
 
+/// 請求集計・金額抽出・重複排除ユーティリティの単体テストを実行する。
 void main() {
   group('extractOrderAmount', () {
     test('extracts invoice totalAmount before capsule price', () {

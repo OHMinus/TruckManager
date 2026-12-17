@@ -14,6 +14,14 @@ class EventBillingPage extends StatefulWidget {
   final String? initialPreset;
   final Stream<List<OrderRecord>>? ordersStream;
 
+  /// イベント別請求集計画面のウィジェットを生成する。
+  ///
+  /// - [key]: ウィジェットの識別キー。
+  /// - [initialEventName]: 初期表示時に設定するイベント名検索クエリ。
+  /// - [initialStartDate]: 初期表示時の開始日文字列。
+  /// - [initialEndDate]: 初期表示時の終了日文字列。
+  /// - [initialPreset]: 初期表示時の期間プリセット名。
+  /// - [ordersStream]: 注文・請求レコードのストリーム（テスト注入用、省略時は Firestore から購読）。
   const EventBillingPage({
     super.key,
     this.initialEventName,
@@ -23,6 +31,9 @@ class EventBillingPage extends StatefulWidget {
     this.ordersStream,
   });
 
+  /// このウィジェットに対応する状態オブジェクトを生成する。
+  ///
+  /// 戻り値: [_EventBillingPageState] のインスタンス。
   @override
   State<EventBillingPage> createState() => _EventBillingPageState();
 }
@@ -44,6 +55,7 @@ class _EventBillingPageState extends State<EventBillingPage> {
   EventBillingSort _sortBy = EventBillingSort.amountDesc;
   final Set<String> _expandedEvents = <String>{};
 
+  /// 初期フィルター条件を適用し、検索リスナー登録および注文ストリーム購読を開始する。
   @override
   void initState() {
     super.initState();
@@ -71,6 +83,7 @@ class _EventBillingPageState extends State<EventBillingPage> {
     );
   }
 
+  /// ウィジェットの初期パラメータから期間フィルターおよびイベント名検索クエリを初期化する。
   void _initFiltersFromWidget() {
     final start = FirestoreService.parseFlexibleDate(widget.initialStartDate);
     final end = FirestoreService.parseFlexibleDate(widget.initialEndDate);
@@ -89,6 +102,10 @@ class _EventBillingPageState extends State<EventBillingPage> {
     }
   }
 
+  /// プリセット文字列を対応する [BillingPeriodPreset] へ変換する。
+  ///
+  /// - [raw]: クエリパラメータ等で渡されたプリセット名文字列。
+  /// 戻り値: 対応する [BillingPeriodPreset]（未知または未指定時は [BillingPeriodPreset.thisMonth]）。
   BillingPeriodPreset _parsePreset(String? raw) {
     switch (raw?.trim()) {
       case 'lastMonth':
@@ -105,6 +122,7 @@ class _EventBillingPageState extends State<EventBillingPage> {
     }
   }
 
+  /// イベント名検索テキストの変更時に完全一致選択を解除して再描画する。
   void _onQueryChanged() {
     if (!mounted) return;
     setState(() {
@@ -114,6 +132,7 @@ class _EventBillingPageState extends State<EventBillingPage> {
     });
   }
 
+  /// ストリーム購読と検索用 [TextEditingController] を破棄する。
   @override
   void dispose() {
     _recordsSub?.cancel();
@@ -122,6 +141,9 @@ class _EventBillingPageState extends State<EventBillingPage> {
     super.dispose();
   }
 
+  /// 現在有効な期間フィルターの UTC 日付範囲を返す。
+  ///
+  /// 戻り値: カスタム指定またはプリセットから解決された [DateRangeUtc]。
   DateRangeUtc _activeRange() {
     if (_preset == BillingPeriodPreset.custom) {
       return DateRangeUtc(start: _customStart, end: _customEnd);
@@ -129,6 +151,10 @@ class _EventBillingPageState extends State<EventBillingPage> {
     return resolvePresetRange(_preset);
   }
 
+  /// 現在の期間プリセットと日付範囲に応じた表示ラベルを返す。
+  ///
+  /// - [range]: 表示対象の日付範囲。
+  /// 戻り値: サマリーカードに表示する期間ラベル文字列。
   String _activePeriodLabel(DateRangeUtc range) {
     switch (_preset) {
       case BillingPeriodPreset.thisMonth:
@@ -147,12 +173,19 @@ class _EventBillingPageState extends State<EventBillingPage> {
     }
   }
 
+  /// 日付範囲を `'YYYY/MM/DD 〜 YYYY/MM/DD'` 形式の文字列へ整形する。
+  ///
+  /// - [range]: 整形対象の日付範囲。
+  /// 戻り値: 開始日と終了日を連結した期間表記文字列。
   String _rangeText(DateRangeUtc range) {
     final s = range.start != null ? formatDateSlash(range.start!) : '指定なし';
     final e = range.end != null ? formatDateSlash(range.end!) : '指定なし';
     return '$s 〜 $e';
   }
 
+  /// 期間プリセットを切り替え、カスタム日付範囲も同期して状態を更新する。
+  ///
+  /// - [preset]: 新たに選択する期間プリセット。
   void _selectPreset(BillingPeriodPreset preset) {
     setState(() {
       _preset = preset;
@@ -164,6 +197,9 @@ class _EventBillingPageState extends State<EventBillingPage> {
     });
   }
 
+  /// 開始日または終了日の単一日付ピッカーを表示し、カスタム期間を更新する。
+  ///
+  /// - [isStart]: `true` の場合は開始日、`false` の場合は終了日を選択する。
   Future<void> _pickSingleDate({required bool isStart}) async {
     final active = _activeRange();
     final now = DateTime.now();
@@ -198,6 +234,7 @@ class _EventBillingPageState extends State<EventBillingPage> {
     });
   }
 
+  /// 日付範囲ピッカーを表示し、選択された開始日・終了日でカスタム期間を更新する。
   Future<void> _pickDateRange() async {
     final active = _activeRange();
     final now = DateTime.now();
@@ -227,6 +264,7 @@ class _EventBillingPageState extends State<EventBillingPage> {
     });
   }
 
+  /// 期間・イベント名・ステータス・種別・並び順のすべてのフィルター条件を既定状態へリセットする。
   void _resetAllFilters() {
     setState(() {
       _preset = BillingPeriodPreset.allTime;
@@ -240,6 +278,10 @@ class _EventBillingPageState extends State<EventBillingPage> {
     });
   }
 
+  /// 現在のフィルター条件で集計したイベント別請求画面の UI を構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// 戻り値: 画面全体の [Widget]。
   @override
   Widget build(BuildContext context) {
     final range = _activeRange();
@@ -335,6 +377,11 @@ class _EventBillingPageState extends State<EventBillingPage> {
     );
   }
 
+  /// 期間・イベント名・ステータス・種別・並び順を操作するフィルターカードを構築する。
+  ///
+  /// - [summary]: 利用可能なイベント名一覧を含む集計結果。
+  /// - [isDesktop]: デスクトップ幅で表示するかどうか。
+  /// 戻り値: フィルターカードの [Widget]。
   Widget _buildFilterCard(EventBillingSummary summary, bool isDesktop) {
     final activeRange = _activeRange();
     final startLabel = activeRange.start != null
@@ -578,6 +625,11 @@ class _EventBillingPageState extends State<EventBillingPage> {
     );
   }
 
+  /// 期間プリセット選択用の [ChoiceChip] を構築する。
+  ///
+  /// - [preset]: チップに対応する期間プリセット。
+  /// - [label]: チップに表示するラベル文字列。
+  /// 戻り値: 期間プリセット選択用の [Widget]。
   Widget _presetChip(BillingPeriodPreset preset, String label) {
     return ChoiceChip(
       label: Text(label),
@@ -590,6 +642,11 @@ class _EventBillingPageState extends State<EventBillingPage> {
     );
   }
 
+  /// 支払いステータスフィルター選択用の [ChoiceChip] を構築する。
+  ///
+  /// - [filter]: チップに対応するステータスフィルター。
+  /// - [label]: チップに表示するラベル文字列。
+  /// 戻り値: ステータスフィルター選択用の [Widget]。
   Widget _statusChip(BillingStatusFilter filter, String label) {
     return ChoiceChip(
       label: Text(label),
@@ -602,6 +659,11 @@ class _EventBillingPageState extends State<EventBillingPage> {
     );
   }
 
+  /// 費用種別フィルター選択用の [ChoiceChip] を構築する。
+  ///
+  /// - [filter]: チップに対応する費用種別フィルター。
+  /// - [label]: チップに表示するラベル文字列。
+  /// 戻り値: 種別フィルター選択用の [Widget]。
   Widget _typeChip(BillingTypeFilter filter, String label) {
     return ChoiceChip(
       label: Text(label),
@@ -614,6 +676,12 @@ class _EventBillingPageState extends State<EventBillingPage> {
     );
   }
 
+  /// 請求合計・支払済み進捗バー・内訳 KPI チップを表示するヒーローサマリーカードを構築する。
+  ///
+  /// - [summary]: 表示対象のイベント別請求集計結果。
+  /// - [range]: 現在適用中の日付範囲。
+  /// - [isDesktop]: デスクトップ幅で表示するかどうか。
+  /// 戻り値: サマリーヒーローカードの [Widget]。
   Widget _buildSummaryHeroCard(
     EventBillingSummary summary,
     DateRangeUtc range,
@@ -786,6 +854,10 @@ class _EventBillingPageState extends State<EventBillingPage> {
     );
   }
 
+  /// イベント別内訳セクションのタイトルとイベント件数を表示するヘッダーを構築する。
+  ///
+  /// - [summary]: イベント件数を参照する集計結果。
+  /// 戻り値: 内訳ヘッダーの [Widget]。
   Widget _buildBreakdownHeader(EventBillingSummary summary) {
     return Row(
       children: [
@@ -811,6 +883,9 @@ class _EventBillingPageState extends State<EventBillingPage> {
     );
   }
 
+  /// 絞り込み条件に一致する請求データがない場合の空状態カードを構築する。
+  ///
+  /// 戻り値: 全期間表示および条件リセットボタンを備えた空状態 [Widget]。
   Widget _buildEmptyState() {
     return Card(
       elevation: 0,
@@ -864,6 +939,12 @@ class _EventBillingPageState extends State<EventBillingPage> {
     );
   }
 
+  /// イベント単位の請求集計と展開可能な明細一覧を表示するカードを構築する。
+  ///
+  /// - [group]: 表示対象のイベント別請求グループ。
+  /// - [grandTotal]: 全体構成比バー算出用の総請求額（円）。
+  /// - [totalGroupCount]: 表示中のイベントグループ総数。
+  /// 戻り値: イベントグループカードの [Widget]。
   Widget _buildEventGroupCard(
     EventBillingGroup group,
     int grandTotal,
@@ -1086,12 +1167,21 @@ class _DateBoxButton extends StatelessWidget {
   final IconData icon;
   final VoidCallback onTap;
 
+  /// 開始日・終了日を選択するための日付ボックスボタンを生成する。
+  ///
+  /// - [label]: ボタン内に表示する日付またはプレースホルダー文字列。
+  /// - [icon]: 左側に表示するアイコン。
+  /// - [onTap]: タップ時のコールバック。
   const _DateBoxButton({
     required this.label,
     required this.icon,
     required this.onTap,
   });
 
+  /// 日付ボックスボタンの UI を構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// 戻り値: 構築されたボタン [Widget]。
   @override
   Widget build(BuildContext context) {
     return InkWell(
@@ -1129,12 +1219,21 @@ class _HeroKpiChip extends StatelessWidget {
   final String value;
   final Color dotColor;
 
+  /// サマリーヒーローカード内に表示する KPI チップを生成する。
+  ///
+  /// - [label]: 指標の名称ラベル。
+  /// - [value]: 指標の金額または件数テキスト。
+  /// - [dotColor]: ラベル先頭に表示するカラーインジケーターの色。
   const _HeroKpiChip({
     required this.label,
     required this.value,
     required this.dotColor,
   });
 
+  /// サマリー内 KPI チップの UI を構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// 戻り値: 構築されたチップ [Widget]。
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -1188,11 +1287,19 @@ class _AmountPill extends StatelessWidget {
   final String label;
   final Color color;
 
+  /// イベントグループカード内に表示する金額内訳ピルを生成する。
+  ///
+  /// - [label]: 表示する内訳テキスト。
+  /// - [color]: テキストおよび淡色背景のベースカラー。
   const _AmountPill({
     required this.label,
     required this.color,
   });
 
+  /// 金額内訳ピルの UI を構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// 戻り値: 構築されたピル [Widget]。
   @override
   Widget build(BuildContext context) {
     return Container(

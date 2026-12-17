@@ -9,8 +9,19 @@ class HSL {
   double S = 0.0;
   double L = 0.0;
 
+  /// 指定された色相・彩度・明度から [HSL] インスタンスを生成する。
+  ///
+  /// - [H]: 色相（0〜359 度）。
+  /// - [S]: 彩度（0.0〜100.0）。
+  /// - [L]: 明度（0.0〜100.0、または 0.0〜1.0 の正規化値）。
   HSL(this.H, this.S, this.L);
 
+  /// RGB の各成分値（0〜255）から [HSL] へ変換して返す。
+  ///
+  /// - [r]: 赤成分（0〜255）。
+  /// - [g]: 緑成分（0〜255）。
+  /// - [b]: 青成分（0〜255）。
+  /// 戻り値: 変換された [HSL] インスタンス。
   static HSL FromRGB(int r, int g, int b) {
     final rf = r.clamp(0, 255) / 255.0;
     final gf = g.clamp(0, 255) / 255.0;
@@ -41,6 +52,11 @@ class HSL {
     );
   }
 
+  /// 6 桁の 16 進 RGB カラー文字列（`#` あり・なし両対応）から [HSL] を生成する。
+  ///
+  /// 不正な形式の場合は既定色 `#333333` として扱う。
+  /// - [rgb]: 16 進カラーコード文字列。
+  /// 戻り値: 変換された [HSL] インスタンス。
   static HSL FromRGBSt(String rgb) {
     final cleaned = rgb.trim().replaceFirst('#', '');
     if (!RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(cleaned)) {
@@ -52,6 +68,9 @@ class HSL {
     return FromRGB(r, g, b);
   }
 
+  /// 現在の HSL 値を RGB のタプル `(r, g, b)`（各 0〜255）へ変換して返す。
+  ///
+  /// 戻り値: `(r, g, b)` の 3 要素タプル。
   (int, int, int) ToRGB() {
     final h = ((H % 360) + 360) % 360;
     final sNorm = (S / 100.0).clamp(0.0, 1.0);
@@ -90,6 +109,9 @@ class HSL {
     return (r, g, b);
   }
 
+  /// 現在の HSL 値を大文字 6 桁の 16 進 RGB カラー文字列（`#` なし）へ変換して返す。
+  ///
+  /// 戻り値: `RRGGBB` 形式の大文字 16 進文字列。
   String ToRGBSt() {
     final tuple = ToRGB();
     final r = tuple.$1.clamp(0, 255).toRadixString(16).padLeft(2, '0');
@@ -102,19 +124,33 @@ class HSL {
 class ColorService {
   final FirestoreService _firestoreService;
 
+  /// [ColorService] インスタンスを生成する。
+  ///
+  /// - [_firestoreService]: ユーザー情報の取得に使用する [FirestoreService]。
   ColorService(this._firestoreService);
 
+  /// アセット設定から Firestore データベース名を読み込み、[ColorService] を非同期生成する。
+  ///
+  /// 戻り値: 初期化済みの [ColorService] インスタンス。
   static Future<ColorService> Create() async {
     final collectionId = await AssetLoader.readAsset("FIRESTORE_DB_NAME");
     final firestore = await FirestoreService.create(collectionId);
     return ColorService(firestore);
   }
 
+  /// 文字列が有効な 6 桁の 16 進カラーコード（先頭 `#` 許容）かを判定する。
+  ///
+  /// - [value]: 検証対象のカラーコード文字列。
+  /// 戻り値: 有効な 6 桁 HEX であれば `true`、それ以外は `false`。
   static bool isValidHexColor(String? value) {
     final cleaned = (value ?? '').trim().replaceFirst('#', '').trim();
     return RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(cleaned);
   }
 
+  /// カラーコード文字列を先頭 `#` なしの大文字 6 桁 HEX 形式に正規化する。
+  ///
+  /// - [value]: 正規化対象のカラーコード文字列。
+  /// 戻り値: 正規化された 6 桁大文字 HEX 文字列。不正な形式の場合は `null`。
   static String? normalizeHex6(String? value) {
     final cleaned = (value ?? '').trim().replaceFirst('#', '').trim();
     if (RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(cleaned)) {
@@ -123,23 +159,39 @@ class ColorService {
     return null;
   }
 
+  /// メールアドレスに対応するユーザー設定のカラーコード文字列を取得する。
+  ///
+  /// - [mail]: 検索対象のユーザーメールアドレス。
+  /// 戻り値: ユーザーのカラーコード文字列。
   Future<String> GetColorSt(String? mail) async {
     final userService = UserService(_firestoreService);
     final user = await userService.GetUser(mail);
     return user.color;
   }
 
+  /// メールアドレスに対応するユーザー設定の色を [HSL] 形式で取得する。
+  ///
+  /// - [mail]: 検索対象のユーザーメールアドレス。
+  /// 戻り値: ユーザーカラーを表す [HSL] インスタンス。
   Future<HSL> GetColor(String? mail) async {
     final colorSt = await GetColorSt(mail);
     return HSL.FromRGBSt(colorSt);
   }
 
-  /// OrderCapsule 用の有効な 6 桁 HEX BGColor を解決する。
-  /// 1. 既に有効な BGColor が設定されていればそれを返す（recomputeFromBase=false の場合）
-  /// 2. email からユーザー色を検索
-  /// 3. order.reserver（または parentReserver）からユーザー色を検索
-  /// 4. parentBGColor が有効ならその色相をベースに使用
-  /// 5. user/default の色（未設定なら 333333）を使用
+  /// [OrderCapsule] 用の有効な 6 桁 HEX 背景色（`BGColor`）を優先順位に従って解決する。
+  ///
+  /// 解決順序:
+  /// 1. [order.BGColor] が既に有効な 6 桁 HEX であればそのまま返す
+  /// 2. [email] からユーザー色を検索
+  /// 3. [order.reserver]（または [parentReserver]）からユーザー色を検索
+  /// 4. [parentBGColor] が有効ならその色相をベースに使用
+  /// 5. `user/default` の色（未設定なら `333333`）を使用
+  /// ベース色決定後、[order.getIdealLightness] で明度を調整する。
+  /// - [order]: 背景色を解決する対象の注文カプセル。
+  /// - [email]: 送信元・担当者のメールアドレス（任意）。
+  /// - [parentBGColor]: 親注文の背景色（任意）。
+  /// - [parentReserver]: 親注文の予約者名（任意）。
+  /// 戻り値: 解決された大文字 6 桁 HEX カラーコード文字列。
   Future<String> resolveOrderBGColor(
     OrderCapsule order, {
     String? email,

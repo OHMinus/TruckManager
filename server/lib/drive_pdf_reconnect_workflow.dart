@@ -33,6 +33,16 @@ class PdfRentalMetadata {
   final String carModelRaw;
   final String classCode;
 
+  /// レンタカー領収書 PDF のメタデータを生成する。
+  ///
+  /// - [departureDate]: 出発日文字列。
+  /// - [departureTime]: 出発時刻文字列。
+  /// - [returnDate]: 帰着日文字列。
+  /// - [planToReturnDate]: 帰着予定日文字列。
+  /// - [slipNo]: 伝票番号（Slip No.）。
+  /// - [carClassRaw]: 車両クラスの生文字列。
+  /// - [carModelRaw]: 車種の生文字列。
+  /// - [classCode]: 車両クラスコード。
   const PdfRentalMetadata({
     this.departureDate = '',
     this.departureTime = '',
@@ -44,6 +54,9 @@ class PdfRentalMetadata {
     this.classCode = '',
   });
 
+  /// 表示用の車種文字列を返す。
+  ///
+  /// 戻り値: [carClassRaw] が空でなければそれを、空であれば [carModelRaw] のトリム済み文字列。
   String get displayCarType {
     final cls = carClassRaw.trim();
     if (cls.isNotEmpty) return cls;
@@ -61,6 +74,16 @@ class VehicleRelinkResult {
   final String slipNo;
   final bool dryRun;
 
+  /// 車両タイプに基づく再紐付け結果を生成する。
+  ///
+  /// - [invoiceId]: 対象の請求書ドキュメント ID。
+  /// - [prevParentOrderId]: 再紐付け前の親注文 ID。
+  /// - [newParentOrderId]: 再紐付け後の親注文 ID。
+  /// - [pdfCarType]: PDF から抽出した車種情報。
+  /// - [truckCarType]: トラック予約側の車種情報。
+  /// - [departureDate]: 出発日文字列。
+  /// - [slipNo]: 伝票番号（Slip No.）。
+  /// - [dryRun]: ドライラン実行かどうか。
   const VehicleRelinkResult({
     required this.invoiceId,
     required this.prevParentOrderId,
@@ -84,6 +107,17 @@ class ReconnectItemResult {
   final int? totalAmount;
   final String? error;
 
+  /// 単一 PDF の再接続処理結果を生成する。
+  ///
+  /// - [pdfFile]: 対象の Google Drive PDF ファイル情報。
+  /// - [action]: 実行された再接続アクション種別。
+  /// - [orderId]: 紐付け先の注文または請求書ドキュメント ID。
+  /// - [pdfUrl]: 公開設定後の PDF URL。
+  /// - [imageUrl]: 紐付けまたは生成された画像 URL。
+  /// - [invoiceDate]: 抽出された請求日文字列。
+  /// - [reservationNumber]: 抽出または推測された予約番号。
+  /// - [totalAmount]: 抽出された合計金額。
+  /// - [error]: 失敗時のエラーメッセージ。
   const ReconnectItemResult({
     required this.pdfFile,
     required this.action,
@@ -113,6 +147,16 @@ class MigratedInvoiceResult {
   final String? imageUrl;
   final String? price;
 
+  /// `orders` から `invoices` への移行結果を生成する。
+  ///
+  /// - [invoiceId]: 移行先の請求書ドキュメント ID。
+  /// - [sourceOrderId]: 移行元の注文ドキュメント ID。
+  /// - [action]: 実行された移行アクション種別。
+  /// - [dryRun]: ドライラン実行かどうか。
+  /// - [invoiceCategory]: 請求書カテゴリ（`rentacar` / `related` など）。
+  /// - [pdfUrl]: 移行された PDF URL。
+  /// - [imageUrl]: 移行された画像 URL。
+  /// - [price]: 移行された金額文字列。
   const MigratedInvoiceResult({
     required this.invoiceId,
     this.sourceOrderId,
@@ -133,6 +177,14 @@ class ConsolidatedTruckResult {
   final String? imageUrl;
   final String? price;
 
+  /// トラック注文統合処理の結果を生成する。
+  ///
+  /// - [childOrderId]: 統合元の注文ドキュメント ID。
+  /// - [parentTruckOrderId]: 統合先の親トラック注文 ID。
+  /// - [dryRun]: ドライラン実行かどうか。
+  /// - [pdfUrl]: 統合された PDF URL。
+  /// - [imageUrl]: 統合された画像 URL。
+  /// - [price]: 統合された金額文字列。
   const ConsolidatedTruckResult({
     required this.childOrderId,
     required this.parentTruckOrderId,
@@ -156,6 +208,10 @@ class PriceMismatchResolution {
   final PriceMismatchDecision decision;
   final int? manualAmount;
 
+  /// 価格不一致に対する解決方針を生成する。
+  ///
+  /// - [decision]: 選択された対応方針。
+  /// - [manualAmount]: [PriceMismatchDecision.manual] 選択時の手動入力金額。
   const PriceMismatchResolution(this.decision, {this.manualAmount});
 }
 
@@ -172,6 +228,19 @@ class PriceMismatchContext {
   final String ocrMethod;
   final List<String> matchedAmountLines;
 
+  /// 価格不一致確認プロンプトに渡すコンテキスト情報を生成する。
+  ///
+  /// - [invoiceId]: 対象の請求書ドキュメント ID。
+  /// - [collectionId]: 対象コレクション ID。
+  /// - [objectName]: 対象ドキュメントの件名。
+  /// - [date]: 対象ドキュメントの日付文字列。
+  /// - [pdfName]: 対象 PDF ファイル名。
+  /// - [pdfUrl]: 対象 PDF の URL。
+  /// - [recordedAmount]: Firestore 上の記録金額。
+  /// - [recordedPriceRaw]: Firestore 上の金額生文字列。
+  /// - [ocrAmount]: 機械 OCR で抽出された金額。
+  /// - [ocrMethod]: 機械 OCR の抽出方式名。
+  /// - [matchedAmountLines]: 金額抽出に一致した OCR テキスト行一覧。
   const PriceMismatchContext({
     required this.invoiceId,
     required this.collectionId,
@@ -216,6 +285,18 @@ class PriceCheckItemResult {
   final PriceCheckAction action;
   final String? error;
 
+  /// 単一請求書の PDF 価格検証結果を生成する。
+  ///
+  /// - [invoiceId]: 検証対象の請求書ドキュメント ID。
+  /// - [pdfFileId]: 対象 PDF の Google Drive ファイル ID。
+  /// - [pdfName]: 対象 PDF のファイル名。
+  /// - [pdfUrl]: 対象 PDF の URL。
+  /// - [recordedAmount]: Firestore 上の記録金額。
+  /// - [ocrAmount]: 機械 OCR で抽出された金額。
+  /// - [appliedAmount]: 更新後に適用された金額。
+  /// - [ocrMethod]: 機械 OCR の抽出方式名。
+  /// - [action]: 検証結果のアクション種別。
+  /// - [error]: 失敗時のエラーメッセージ。
   const PriceCheckItemResult({
     required this.invoiceId,
     required this.pdfFileId,
@@ -236,6 +317,12 @@ class CapsuleIssue {
   final String severity; // 'error' | 'warning'
   final List<String> issues;
 
+  /// カプセル整合性検証で検出された問題情報を生成する。
+  ///
+  /// - [orderId]: 対象の注文または請求書 ID。
+  /// - [capsuleType]: 対象のカプセル種別。
+  /// - [severity]: 深刻度（`'error'` または `'warning'`）。
+  /// - [issues]: 検出された問題メッセージの一覧。
   const CapsuleIssue({
     required this.orderId,
     required this.capsuleType,
@@ -258,6 +345,20 @@ class ReconnectSummary {
   final List<VehicleRelinkResult> vehicleRelinkResults;
   final List<CapsuleIssue> capsuleIssues;
 
+  /// Google Drive PDF 再接続ワークフロー全体の集計サマリーを生成する。
+  ///
+  /// - [totalDrivePdfs]: Google Drive 内の総 PDF 数。
+  /// - [alreadyLinkedCount]: 既に Firestore から参照済みの PDF 数。
+  /// - [orphanedCount]: 未紐付けの孤立 PDF 数。
+  /// - [migratedToInvoicesCount]: `orders` から `invoices` へ移行した件数。
+  /// - [consolidatedTruckCount]: トラック注文へ統合した件数。
+  /// - [discardedDuplicatesCount]: 重複として破棄した PDF 数。
+  /// - [results]: 各 PDF の再接続結果一覧。
+  /// - [migratedResults]: 請求書移行処理の結果一覧。
+  /// - [consolidatedResults]: トラック注文統合の結果一覧。
+  /// - [priceCheckResults]: PDF 価格検証の結果一覧。
+  /// - [vehicleRelinkResults]: 車種ベースの再紐付け結果一覧。
+  /// - [capsuleIssues]: カプセル整合性チェックで検出された問題一覧。
   const ReconnectSummary({
     required this.totalDrivePdfs,
     required this.alreadyLinkedCount,
@@ -273,19 +374,31 @@ class ReconnectSummary {
     this.capsuleIssues = const [],
   });
 
+  /// 既存ドキュメントへの再接続または新規作成に成功した件数を返す。
+  ///
+  /// 戻り値: 再接続または新規作成された PDF 件数。
   int get reconnectedCount => results
       .where((r) =>
           r.action == ReconnectAction.reconnectedToExisting ||
           r.action == ReconnectAction.createdNewEntry)
       .length;
 
+  /// 再接続処理に失敗した件数を返す。
+  ///
+  /// 戻り値: [ReconnectAction.failed] となった PDF 件数。
   int get failedCount =>
       results.where((r) => r.action == ReconnectAction.failed).length;
 
+  /// 機械 OCR 金額と記録金額に差異があった件数を返す。
+  ///
+  /// 戻り値: OCR 金額が正かつ記録金額と異なる検証結果の件数。
   int get priceMismatchCount => priceCheckResults
       .where((p) => p.ocrAmount > 0 && p.ocrAmount != p.recordedAmount)
       .length;
 
+  /// 価格検証により金額を更新した件数を返す。
+  ///
+  /// 戻り値: OCR 値または手動値で更新された件数。
   int get priceUpdatedCount => priceCheckResults
       .where((p) =>
           p.action == PriceCheckAction.updatedToOcr ||
@@ -305,6 +418,12 @@ class RelinkItemResult {
   final String? imageUrl;
   final String? error;
 
+  /// 既存注文への画像再紐付け結果を生成する。
+  ///
+  /// - [orderId]: 対象の注文または請求書ドキュメント ID。
+  /// - [action]: 実行された再紐付けアクション種別。
+  /// - [imageUrl]: 再紐付けされた画像 URL。
+  /// - [error]: 失敗時のエラーメッセージ。
   const RelinkItemResult({
     required this.orderId,
     required this.action,
@@ -317,45 +436,129 @@ class RelinkExistingOrdersSummary {
   final int scannedOrdersCount;
   final List<RelinkItemResult> results;
 
+  /// 既存注文の画像再紐付けフロー全体のサマリーを生成する。
+  ///
+  /// - [scannedOrdersCount]: 走査したドキュメントの総数。
+  /// - [results]: 各ドキュメントの再紐付け結果一覧。
   const RelinkExistingOrdersSummary({
     required this.scannedOrdersCount,
     required this.results,
   });
 
+  /// 画像 URL の更新に成功した件数を返す。
+  ///
+  /// 戻り値: [RelinkAction.updatedImageUrl] となった件数。
   int get updatedCount =>
       results.where((r) => r.action == RelinkAction.updatedImageUrl).length;
 
+  /// 画像 URL の更新に失敗した件数を返す。
+  ///
+  /// 戻り値: [RelinkAction.failed] となった件数。
   int get failedCount =>
       results.where((r) => r.action == RelinkAction.failed).length;
 }
 
 /// Drive / Firestore / PDF 操作を抽象化するゲートウェイ（テスト容易性のため）
 abstract class DrivePdfReconnectGateway {
+  /// Google Drive 内の PDF ファイル一覧を取得する。
+  ///
+  /// - [folderId]: 検索対象フォルダ ID（省略時はデフォルトフォルダ）。
+  /// 戻り値: 検出された [DrivePdfFile] の一覧。
   Future<List<DrivePdfFile>> listPdfFiles({String? folderId});
+
+  /// Google Drive 内の画像ファイル一覧を取得する。
+  ///
+  /// - [folderId]: 検索対象フォルダ ID（省略時はデフォルトフォルダ）。
+  /// 戻り値: 検出された画像 [DrivePdfFile] の一覧。
   Future<List<DrivePdfFile>> listImageFiles({String? folderId});
+
+  /// Gmail からニッポンレンタカーの予約開始日別・予約番号辞書を取得する。
+  ///
+  /// 戻り値: 正規化済み日付文字列をキー、予約番号リストを値とするマップ。
   Future<Map<String, List<String>>> fetchRentacarReservationDictionary();
+
+  /// 指定した Google Drive ファイルを公開設定し、閲覧用 URL を返す。
+  ///
+  /// - [fileId]: 対象の Google Drive ファイル ID。
+  /// 戻り値: 公開設定済みの `webViewLink` 文字列。
   Future<String> ensurePublicWebViewLink(String fileId);
+
+  /// Google Drive から PDF ファイルをローカルへダウンロードする。
+  ///
+  /// - [fileId]: ダウンロード対象のファイル ID。
+  /// - [destination]: 保存先のローカル [File]。
+  /// 戻り値: ダウンロード完了後の [File]。
   Future<File> downloadPdf({required String fileId, required File destination});
+
+  /// 指定した Firestore コレクションの全ドキュメントを取得する。
+  ///
+  /// - [collectionId]: 取得対象のコレクションパス。
+  /// 戻り値: ドキュメントのマップ表現一覧。
   Future<List<Map<String, dynamic>>> listAllDocuments(String collectionId);
+
+  /// PDF ファイルから請求書情報を抽出し [InvoiceCapsule] を生成する。
+  ///
+  /// - [pdfFile]: 解析対象のローカル PDF ファイル。
+  /// 戻り値: 抽出された [InvoiceCapsule]。
   Future<InvoiceCapsule> extractInvoiceCapsule(File pdfFile);
+
+  /// PDF ファイルに対して機械的テキスト抽出および OCR による請求書解析を行う。
+  ///
+  /// - [pdfFile]: 解析対象のローカル PDF ファイル。
+  /// - [enableTesseractFallback]: テキスト層が空の場合に Tesseract OCR へフォールバックするか。
+  /// 戻り値: 機械 OCR 解析結果の [MechanicalOcrResult]。
   Future<MechanicalOcrResult> extractInvoiceMechanical(
     File pdfFile, {
     bool enableTesseractFallback = true,
   });
+
+  /// 指定日付のシフト情報をスプレッドシートから取得する。
+  ///
+  /// - [date]: 取得対象の日付。
+  /// 戻り値: 該当日の [ShiftCapsule]。取得できない場合は `null`。
   Future<ShiftCapsule?> retrieveShift(DateTime date);
+
+  /// PDF を透かし付き JPG 画像へ変換し、請求書カプセルへ反映する。
+  ///
+  /// - [pdfFile]: 変換元のローカル PDF ファイル。
+  /// - [shift]: 透かし生成に使用するシフト情報。
+  /// - [invoice]: 処理対象の請求書カプセル。
+  /// 戻り値: 画像情報が反映された [InvoiceCapsule]。
   Future<InvoiceCapsule> processToJpgWithWatermark(
       File pdfFile, ShiftCapsule shift, InvoiceCapsule invoice);
+
+  /// 画像ファイルを Google Drive にアップロードし公開 URL を返す。
+  ///
+  /// - [name]: アップロード時のファイル名。
+  /// - [file]: アップロードするローカル画像ファイル。
+  /// 戻り値: アップロード後の閲覧用 URL。
   Future<String> uploadImage({required String name, required File file});
+
+  /// Firestore ドキュメントを保存または更新する。
+  ///
+  /// - [collectionId]: 保存先のコレクションパス。
+  /// - [docId]: 保存先のドキュメント ID。
+  /// - [data]: 保存するフィールドデータ。
+  /// - [fieldsToDelete]: 同時に削除するフィールド名の一覧。
   Future<void> saveDocument({
     required String collectionId,
     required String docId,
     required Map<String, dynamic> data,
     List<String> fieldsToDelete = const [],
   });
+
+  /// Firestore ドキュメントを削除する。
+  ///
+  /// - [collectionId]: 削除対象のコレクションパス。
+  /// - [docId]: 削除対象のドキュメント ID。
   Future<void> deleteDocument({
     required String collectionId,
     required String docId,
   });
+
+  /// 指定した Google Drive ファイルをゴミ箱へ移動する。
+  ///
+  /// - [fileId]: ゴミ箱へ移動するファイル ID。
   Future<void> trashDriveFile(String fileId);
 }
 
@@ -366,6 +569,13 @@ class DefaultDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
   final SpreadSheetService? _spreadsheet;
   final GmailService? _gmail;
 
+  /// 各サービスを受け取り [DefaultDrivePdfReconnectGateway] を生成する。
+  ///
+  /// - [_drive]: Google Drive 操作サービス。
+  /// - [_firestore]: Firestore 操作サービス。
+  /// - [_pdf]: PDF 解析・変換サービス。
+  /// - [spreadsheet]: シフト取得用のスプレッドシートサービス（任意）。
+  /// - [gmail]: レンタカー予約メール検索用の Gmail サービス（任意）。
   DefaultDrivePdfReconnectGateway(
     this._drive,
     this._firestore,
@@ -375,14 +585,25 @@ class DefaultDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
   })  : _spreadsheet = spreadsheet,
         _gmail = gmail;
 
+  /// Google Drive 内の PDF ファイル一覧を取得する。
+  ///
+  /// - [folderId]: 検索対象フォルダ ID（省略時はデフォルトフォルダ）。
+  /// 戻り値: 検出された [DrivePdfFile] の一覧。
   @override
   Future<List<DrivePdfFile>> listPdfFiles({String? folderId}) =>
       _drive.listPdfFiles(folderId: folderId);
 
+  /// Google Drive 内の画像ファイル一覧を取得する。
+  ///
+  /// - [folderId]: 検索対象フォルダ ID（省略時はデフォルトフォルダ）。
+  /// 戻り値: 検出された画像 [DrivePdfFile] の一覧。
   @override
   Future<List<DrivePdfFile>> listImageFiles({String? folderId}) =>
       _drive.listImageFiles(folderId: folderId);
 
+  /// Gmail からニッポンレンタカー予約メールを取得し、日付別の予約番号辞書を構築する。
+  ///
+  /// 戻り値: 正規化済み日付文字列をキー、予約番号リストを値とするマップ。
   @override
   Future<Map<String, List<String>>> fetchRentacarReservationDictionary() async {
     if (_gmail == null) return const {};
@@ -404,10 +625,19 @@ class DefaultDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
     return DrivePdfReconnectWorkflow.parseRentacarEmailDictionary(bodies);
   }
 
+  /// 指定した Google Drive ファイルを公開設定し、閲覧用 URL を返す。
+  ///
+  /// - [fileId]: 対象の Google Drive ファイル ID。
+  /// 戻り値: 公開設定済みの `webViewLink` 文字列。
   @override
   Future<String> ensurePublicWebViewLink(String fileId) =>
       _drive.ensurePublicWebViewLink(fileId);
 
+  /// Google Drive から PDF ファイルをローカルへダウンロードする。
+  ///
+  /// - [fileId]: ダウンロード対象のファイル ID。
+  /// - [destination]: 保存先のローカル [File]。
+  /// 戻り値: ダウンロード完了後の [File]。
   @override
   Future<File> downloadPdf({
     required String fileId,
@@ -415,14 +645,27 @@ class DefaultDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
   }) =>
       _drive.downloadFile(fileId: fileId, destination: destination);
 
+  /// 指定した Firestore コレクションの全ドキュメントを取得する。
+  ///
+  /// - [collectionId]: 取得対象のコレクションパス。
+  /// 戻り値: ドキュメントのマップ表現一覧。
   @override
   Future<List<Map<String, dynamic>>> listAllDocuments(String collectionId) =>
       _firestore.listAllDocuments(collectionId: collectionId);
 
+  /// PDF ファイルから請求書情報を抽出し [InvoiceCapsule] を生成する。
+  ///
+  /// - [pdfFile]: 解析対象のローカル PDF ファイル。
+  /// 戻り値: 抽出された [InvoiceCapsule]。
   @override
   Future<InvoiceCapsule> extractInvoiceCapsule(File pdfFile) =>
       _pdf.ExtractInvoiceCapsule(pdfFile);
 
+  /// PDF ファイルに対して機械的テキスト抽出および OCR 解析を実行する。
+  ///
+  /// - [pdfFile]: 解析対象のローカル PDF ファイル。
+  /// - [enableTesseractFallback]: テキスト層が空の場合に Tesseract OCR へフォールバックするか。
+  /// 戻り値: 機械 OCR 解析結果の [MechanicalOcrResult]。
   @override
   Future<MechanicalOcrResult> extractInvoiceMechanical(
     File pdfFile, {
@@ -433,12 +676,22 @@ class DefaultDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
         enableTesseractFallback: enableTesseractFallback,
       );
 
+  /// 指定日付のシフト情報をスプレッドシートから取得する。
+  ///
+  /// - [date]: 取得対象の日付。
+  /// 戻り値: 該当日の [ShiftCapsule]。スプレッドシート未設定時は `null`。
   @override
   Future<ShiftCapsule?> retrieveShift(DateTime date) async {
     if (_spreadsheet == null) return null;
     return _spreadsheet!.retriveTruckData(date);
   }
 
+  /// PDF を透かし付き JPG 画像へ変換し、請求書カプセルへ反映する。
+  ///
+  /// - [pdfFile]: 変換元のローカル PDF ファイル。
+  /// - [shift]: 透かし生成に使用するシフト情報。
+  /// - [invoice]: 処理対象の請求書カプセル。
+  /// 戻り値: 画像情報が反映された [InvoiceCapsule]。
   @override
   Future<InvoiceCapsule> processToJpgWithWatermark(
     File pdfFile,
@@ -447,10 +700,21 @@ class DefaultDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
   ) =>
       _pdf.processToJpgWithWatermark(pdfFile, shift, invoice);
 
+  /// 画像ファイルを Google Drive にアップロードし公開 URL を返す。
+  ///
+  /// - [name]: アップロード時のファイル名。
+  /// - [file]: アップロードするローカル画像ファイル。
+  /// 戻り値: アップロード後の閲覧用 URL。
   @override
   Future<String> uploadImage({required String name, required File file}) =>
       _drive.uploadFile(name: name, file: file);
 
+  /// Firestore ドキュメントを保存または更新する。
+  ///
+  /// - [collectionId]: 保存先のコレクションパス。
+  /// - [docId]: 保存先のドキュメント ID。
+  /// - [data]: 保存するフィールドデータ。
+  /// - [fieldsToDelete]: 同時に削除するフィールド名の一覧。
   @override
   Future<void> saveDocument({
     required String collectionId,
@@ -465,6 +729,10 @@ class DefaultDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
         fieldsToDelete: fieldsToDelete,
       );
 
+  /// Firestore ドキュメントを削除する。
+  ///
+  /// - [collectionId]: 削除対象のコレクションパス。
+  /// - [docId]: 削除対象のドキュメント ID。
   @override
   Future<void> deleteDocument({
     required String collectionId,
@@ -475,6 +743,9 @@ class DefaultDrivePdfReconnectGateway implements DrivePdfReconnectGateway {
         docId: docId,
       );
 
+  /// 指定した Google Drive ファイルをゴミ箱へ移動する。
+  ///
+  /// - [fileId]: ゴミ箱へ移動するファイル ID。
   @override
   Future<void> trashDriveFile(String fileId) => _drive.trashFile(fileId);
 }
@@ -493,6 +764,14 @@ class DrivePdfReconnectWorkflow {
   final DrivePdfReconnectGateway _gateway;
   final Uuid _uuid;
 
+  /// 標準サービス群を用いて [DrivePdfReconnectWorkflow] を生成する。
+  ///
+  /// - [drive]: Google Drive 操作サービス。
+  /// - [firestore]: Firestore 操作サービス。
+  /// - [pdf]: PDF 解析・変換サービス。
+  /// - [spreadsheet]: シフト取得用のスプレッドシートサービス（任意）。
+  /// - [gmail]: レンタカー予約メール検索用の Gmail サービス（任意）。
+  /// - [uuid]: UUID 生成器（省略時はデフォルトの `Uuid` を使用）。
   DrivePdfReconnectWorkflow(
     GDriveService drive,
     FirestoreService firestore,
@@ -509,12 +788,19 @@ class DrivePdfReconnectWorkflow {
         ),
         _uuid = uuid ?? const Uuid();
 
+  /// 任意のゲートウェイ実装を注入して [DrivePdfReconnectWorkflow] を生成する。
+  ///
+  /// - [_gateway]: テスト用またはカスタムの [DrivePdfReconnectGateway]。
+  /// - [uuid]: UUID 生成器（省略時はデフォルトの `Uuid` を使用）。
   DrivePdfReconnectWorkflow.withGateway(
     this._gateway, {
     Uuid? uuid,
   }) : _uuid = uuid ?? const Uuid();
 
-  /// コンソール上で PDF 機械 OCR 価格と記録価格の不一致を確認し、対応方針を尋ねる
+  /// コンソール上で PDF 機械 OCR 価格と記録価格の不一致を確認し、対応方針を尋ねる。
+  ///
+  /// - [context]: 価格不一致の詳細情報を含むコンテキスト。
+  /// 戻り値: ユーザーが選択した [PriceMismatchResolution]。
   static Future<PriceMismatchResolution> promptPriceMismatchInConsole(
     PriceMismatchContext context,
   ) {
@@ -526,7 +812,13 @@ class DrivePdfReconnectWorkflow {
     );
   }
 
-  /// I/O 注入可能な価格不一致プロンプト（テスト容易性のため）
+  /// I/O 注入可能な価格不一致プロンプトを表示し、対応方針を取得する（テスト容易性のため）。
+  ///
+  /// - [context]: 価格不一致の詳細情報を含むコンテキスト。
+  /// - [readLine]: 1 行入力を読み込むコールバック。
+  /// - [writeLine]: 改行付きで出力するコールバック。
+  /// - [writePrompt]: 改行なしでプロンプトを出力するコールバック（省略時は [writeLine] を使用）。
+  /// 戻り値: 選択された [PriceMismatchResolution]。
   static Future<PriceMismatchResolution> promptPriceMismatchWithIo(
     PriceMismatchContext context, {
     required String? Function() readLine,
@@ -616,7 +908,21 @@ class DrivePdfReconnectWorkflow {
     }
   }
 
-  /// Google Drive 内の PDF を検出して `invoices` コレクションへ再接続・移行し、価格を機械 OCR 検証する
+  /// Google Drive 内の PDF を検出して `invoices` コレクションへ再接続・移行し、価格を機械 OCR 検証する。
+  ///
+  /// - [folderId]: 走査対象の Google Drive フォルダ ID。
+  /// - [collectionId]: 注文コレクション ID（省略時は環境設定または `'orders'`）。
+  /// - [invoicesCollectionId]: 請求書コレクション ID（省略時は環境設定または `'invoices'`）。
+  /// - [extraCollectionsToScan]: 参照済みファイル ID 収集のために追加走査するコレクション一覧。
+  /// - [baseUrl]: 新規ドキュメントの `url` 生成に使うベース URL。
+  /// - [tmpDirPath]: 一時ファイル保存先ディレクトリパス。
+  /// - [dryRun]: `true` の場合は外部への書き込みや削除を行わずシミュレーションのみ実行する。
+  /// - [generateWatermarkImage]: 対応画像がない場合に透かし入り JPG を生成するか。
+  /// - [markAsLineSent]: 再接続した請求書を LINE 送信済みとしてマークするか。
+  /// - [verifyPdfPrices]: 再接続後に全 PDF 付き請求書の価格を機械 OCR 検証するか。
+  /// - [onPriceMismatch]: 価格不一致時の解決コールバック。
+  /// 戻り値: ワークフロー全体の処理結果を集計した [ReconnectSummary]。
+  /// 例外: 致命的なエラーが発生した場合に通知後に元の例外を再スローする。
   Future<ReconnectSummary> run({
     String? folderId,
     String? collectionId,
@@ -862,7 +1168,15 @@ class DrivePdfReconnectWorkflow {
     }
   }
 
-  /// PDF 価格の機械 OCR 検証のみを単独実行するフロー
+  /// PDF 価格の機械 OCR 検証のみを単独実行する。
+  ///
+  /// - [folderId]: 走査対象の Google Drive フォルダ ID。
+  /// - [collectionId]: 注文コレクション ID（省略時は環境設定または `'orders'`）。
+  /// - [invoicesCollectionId]: 請求書コレクション ID（省略時は環境設定または `'invoices'`）。
+  /// - [tmpDirPath]: 一時ファイル保存先ディレクトリパス。
+  /// - [dryRun]: `true` の場合は Firestore への更新を行わない。
+  /// - [onPriceMismatch]: 価格不一致時の解決コールバック。
+  /// 戻り値: 各請求書の価格検証結果 [PriceCheckItemResult] の一覧。
   Future<List<PriceCheckItemResult>> runVerifyPdfPricesFlow({
     String? folderId,
     String? collectionId,
@@ -910,7 +1224,14 @@ class DrivePdfReconnectWorkflow {
     }
   }
 
-  /// 既存の請求書・注文に対して、対応する JPG (`Invoice_yyyy/mm/dd.jpg`) などを再紐付けする独立フロー
+  /// 既存の請求書・注文に対して、対応する JPG (`Invoice_yyyy/mm/dd.jpg`) などを再紐付けする独立フローを実行する。
+  ///
+  /// - [folderId]: 走査対象の Google Drive フォルダ ID。
+  /// - [collectionId]: 注文コレクション ID（省略時は環境設定または `'orders'`）。
+  /// - [invoicesCollectionId]: 請求書コレクション ID（省略時は環境設定または `'invoices'`）。
+  /// - [dryRun]: `true` の場合は Firestore への更新を行わずシミュレーションのみ実行する。
+  /// 戻り値: 走査件数および各ドキュメントの再紐付け結果を含む [RelinkExistingOrdersSummary]。
+  /// 例外: 致命的なエラーが発生した場合に通知後に元の例外を再スローする。
   Future<RelinkExistingOrdersSummary> runRelinkExistingOrdersFlow({
     String? folderId,
     String? collectionId,
@@ -1028,6 +1349,23 @@ class DrivePdfReconnectWorkflow {
     }
   }
 
+  /// 単一の孤立 PDF を解析し、既存請求書への再接続または新規請求書の作成を行う。
+  ///
+  /// - [pdfFileMeta]: 対象の Google Drive PDF ファイル情報。
+  /// - [driveImages]: Google Drive 内のアクティブな画像ファイル一覧。
+  /// - [ordersDocs]: メモリ上の注文ドキュメント一覧。
+  /// - [invoicesDocs]: メモリ上の請求書ドキュメント一覧。
+  /// - [rentacarReservationsByDate]: Gmail から構築した日付別レンタカー予約番号辞書。
+  /// - [ordersCollectionId]: 注文コレクション ID。
+  /// - [invoicesCollectionId]: 請求書コレクション ID。
+  /// - [baseUrl]: 請求書詳細ページのベース URL。
+  /// - [tmpDir]: ダウンロード PDF の保存先一時ディレクトリ。
+  /// - [downloadedPdfsByFileId]: ダウンロード済みローカル PDF のキャッシュマップ。
+  /// - [pdfMetaCacheByFileId]: 抽出済み [PdfRentalMetadata] のキャッシュマップ。
+  /// - [dryRun]: `true` の場合は外部への書き込みを行わない。
+  /// - [generateWatermarkImage]: 対応画像がない場合に透かし入り画像を生成するか。
+  /// - [markAsLineSent]: 再接続した請求書を LINE 送信済みとしてマークするか。
+  /// 戻り値: 単一 PDF の再接続結果 [ReconnectItemResult]。
   Future<ReconnectItemResult> _reconnectSinglePdf({
     required DrivePdfFile pdfFileMeta,
     required List<DrivePdfFile> driveImages,
@@ -1603,6 +1941,14 @@ class DrivePdfReconnectWorkflow {
     }
   }
 
+  /// 請求書 ID を親トラック注文の `relatedInvoiceIds` および `rentacarInvoiceId` に紐付ける。
+  ///
+  /// - [ordersDocs]: メモリ上の注文ドキュメント一覧。
+  /// - [ordersCollectionId]: 注文コレクション ID。
+  /// - [parentTruckId]: 紐付け先の親トラック注文 ID。
+  /// - [invoiceId]: 紐付ける請求書ドキュメント ID。
+  /// - [isRentacar]: レンタカー請求書として `rentacarInvoiceId` も更新するか。
+  /// - [nowIso]: 更新日時の ISO 8601 文字列。
   Future<void> _linkInvoiceToParentTruck({
     required List<Map<String, dynamic>> ordersDocs,
     required String ordersCollectionId,
@@ -1645,6 +1991,15 @@ class DrivePdfReconnectWorkflow {
     parentDoc.addAll(update);
   }
 
+  /// 既存の対応画像 URL を解決し、未存在時は透かし付き JPG を生成・アップロードして URL を返す。
+  ///
+  /// - [localPdf]: ローカルにダウンロード済みの PDF ファイル。
+  /// - [pdfFileMeta]: 対象の Google Drive PDF ファイル情報。
+  /// - [shift]: 透かし生成に使用するシフト情報。
+  /// - [invoice]: 処理対象の請求書カプセル。
+  /// - [matchedImageUrl]: 既に Google Drive 上で見つかっている対応画像 URL。
+  /// - [generateWatermarkImage]: 透かし画像生成を有効にするか。
+  /// 戻り値: 解決またはアップロードされた画像 URL。生成できなかった場合は `null`。
   Future<String?> _resolveOrGenerateImageUrl({
     required File localPdf,
     required DrivePdfFile pdfFileMeta,
@@ -1688,6 +2043,10 @@ class DrivePdfReconnectWorkflow {
     return null;
   }
 
+  /// 請求日（当日または前日）に対応するシフト情報を取得し、見つからない場合はフォールバック値を返す。
+  ///
+  /// - [invoiceDate]: 請求日文字列（ISO 8601 形式など）。
+  /// 戻り値: 該当日の [ShiftCapsule]。取得失敗時は `id: '404'` のフォールバック [ShiftCapsule]。
   Future<ShiftCapsule> _resolveShiftForDate(String invoiceDate) async {
     if (invoiceDate.trim().isNotEmpty) {
       final parsed = DateTime.tryParse(invoiceDate.trim());
@@ -1716,6 +2075,13 @@ class DrivePdfReconnectWorkflow {
     );
   }
 
+  /// 予約番号または日付（請求日・ファイル名日付）から親トラック注文 ID を特定する。
+  ///
+  /// - [ordersDocs]: 走査対象の注文ドキュメント一覧。
+  /// - [reservationNumber]: 抽出または推測された予約番号。
+  /// - [date]: 請求書から抽出された日付文字列。
+  /// - [fileNameDate]: ファイル名から推測された日付文字列。
+  /// 戻り値: 特定できた親トラック注文 ID。特定できない場合は `null`。
   static String? _findParentTruckOrderId({
     required List<Map<String, dynamic>> ordersDocs,
     required String reservationNumber,
@@ -1751,6 +2117,11 @@ class DrivePdfReconnectWorkflow {
     return null;
   }
 
+  /// 指定日付に一致するトラック注文がちょうど 1 件だけ存在する場合にその ID を返す。
+  ///
+  /// - [ordersDocs]: 走査対象の注文ドキュメント一覧。
+  /// - [date]: 照合する日付文字列。
+  /// 戻り値: 一意に一致したトラック注文 ID。0 件または複数件の場合は `null`。
   static String? _findSingleTruckOrderIdForDate({
     required List<Map<String, dynamic>> ordersDocs,
     required String date,
@@ -1777,7 +2148,10 @@ class DrivePdfReconnectWorkflow {
     return null;
   }
 
-  /// 任意の Firestore ドキュメント（入れ子の Map/List を含む）から Google Drive ファイル ID を抽出する
+  /// 任意の Firestore ドキュメント（入れ子の Map/List を含む）から Google Drive ファイル ID を抽出する。
+  ///
+  /// - [value]: 走査対象の任意の値（`String` / `List` / `Map` など）。
+  /// 戻り値: 抽出された Google Drive ファイル ID の集合。
   static Set<String> extractDriveFileIdsFromValue(dynamic value) {
     final ids = <String>{};
     if (value == null) return ids;
@@ -1811,7 +2185,10 @@ class DrivePdfReconnectWorkflow {
     return ids;
   }
 
-  /// Google Drive URL またはドキュメントリンクからファイル ID を抽出する
+  /// Google Drive URL またはドキュメントリンクからファイル ID を抽出する。
+  ///
+  /// - [raw]: 対象の URL または文字列。
+  /// 戻り値: 抽出されたファイル ID。該当パターンがない場合は `null`。
   static String? extractDriveFileId(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
@@ -1835,7 +2212,10 @@ class DrivePdfReconnectWorkflow {
     return null;
   }
 
-  /// 文字列（例: `2026/10/3 20:00`, `2026-10-03`）から `yyyy-MM-dd` を抽出・正規化する
+  /// 文字列（例: `2026/10/3 20:00`, `2026-10-03`）から `yyyy-MM-dd` を抽出・正規化する。
+  ///
+  /// - [raw]: 日付を含む生文字列。
+  /// 戻り値: `yyyy-MM-dd` 形式に正規化された日付文字列。抽出できない場合は空文字。
   static String normalizeDateString(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
@@ -1852,11 +2232,17 @@ class DrivePdfReconnectWorkflow {
     return '';
   }
 
-  /// ファイル名のみから `yyyy-MM-dd` を抽出する
+  /// ファイル名のみから `yyyy-MM-dd` を抽出する。
+  ///
+  /// - [fileName]: 対象の PDF ファイル名。
+  /// 戻り値: 正規化された `yyyy-MM-dd` 文字列。日付が含まれない場合は空文字。
   static String inferDateFromPdfFileName(String fileName) =>
       normalizeDateString(fileName);
 
-  /// ファイル名や作成日時から yyyy-MM-dd を推定する
+  /// ファイル名や作成日時・更新日時から `yyyy-MM-dd` を推定する。
+  ///
+  /// - [pdf]: 対象の Google Drive PDF ファイル情報。
+  /// 戻り値: 推定された `yyyy-MM-dd` 文字列。推定できない場合は空文字。
   static String inferDateFromPdfMeta(DrivePdfFile pdf) {
     final fromName = inferDateFromPdfFileName(pdf.name);
     if (fromName.isNotEmpty) {
@@ -1870,12 +2256,18 @@ class DrivePdfReconnectWorkflow {
     return '';
   }
 
-  /// Drive ファイル名（`Invoice_2025/12/6.pdf` のように `/` を含む場合あり）から拡張子のみを除去する
+  /// Drive ファイル名（`Invoice_2025/12/6.pdf` のように `/` を含む場合あり）から拡張子のみを除去する。
+  ///
+  /// - [fileName]: 対象のファイル名。
+  /// 戻り値: 拡張子を除去したファイル名文字列。
   static String stripExtension(String fileName) {
     return fileName.trim().replaceFirst(RegExp(r'\.[^./\\]+$'), '');
   }
 
-  /// `Invoice_2025/12/6` と `Invoice_2025-12-06` 等を同一視するための正規化ベース名
+  /// `Invoice_2025/12/6` と `Invoice_2025-12-06` 等を同一視するための正規化ベース名を返す。
+  ///
+  /// - [fileName]: 対象のファイル名。
+  /// 戻り値: 小文字化および日付表記を `yyyy-MM-dd` に統一したベース名文字列。
   static String normalizeInvoiceBaseName(String fileName) {
     final stripped = stripExtension(fileName).toLowerCase();
     return stripped.replaceAllMapped(
@@ -1889,7 +2281,11 @@ class DrivePdfReconnectWorkflow {
     );
   }
 
-  /// `Invoice_yyyy/mm/dd.pdf` に対応する `Invoice_yyyy/mm/dd.jpg` を Google Drive 画像一覧から探す
+  /// `Invoice_yyyy/mm/dd.pdf` に対応する `Invoice_yyyy/mm/dd.jpg` を Google Drive 画像一覧から探す。
+  ///
+  /// - [pdfFile]: 照合元の PDF ファイル情報。
+  /// - [driveImages]: 検索対象の Google Drive 画像ファイル一覧。
+  /// 戻り値: 最も一致度の高い画像 [DrivePdfFile]。見つからない場合は `null`。
   static DrivePdfFile? findMatchingDriveImage({
     required DrivePdfFile pdfFile,
     required List<DrivePdfFile> driveImages,
@@ -1924,7 +2320,11 @@ class DrivePdfReconnectWorkflow {
     return null;
   }
 
-  /// ファイル名や既知の注文 ID から予約番号を推定する
+  /// ファイル名や既知の注文 ID から予約番号を推定する。
+  ///
+  /// - [pdf]: 対象の Google Drive PDF ファイル情報。
+  /// - [knownOrderIds]: 既存の注文・請求書 ID 一覧。
+  /// 戻り値: 推定された予約番号。該当しない場合は空文字。
   static String inferReservationNumberFromPdfMeta(
     DrivePdfFile pdf, {
     Iterable<String> knownOrderIds = const [],
@@ -1956,6 +2356,11 @@ class DrivePdfReconnectWorkflow {
     return '';
   }
 
+  /// ドキュメントが指定された予約番号と一致するかを判定する。
+  ///
+  /// - [doc]: 判定対象の Firestore ドキュメント。
+  /// - [reservationNumber]: 照合する予約番号。
+  /// 戻り値: いずれかの関連 ID フィールドが一致する場合は `true`。
   static bool _matchesReservationNumber(
     Map<String, dynamic> doc,
     String reservationNumber,
@@ -1972,7 +2377,14 @@ class DrivePdfReconnectWorkflow {
         docReservation == target;
   }
 
-  /// pdfUrl が未設定の既存ドキュメントから最も適切な接続先を探す
+  /// `pdfUrl` が未設定の既存ドキュメントから最も適切な接続先を探す。
+  ///
+  /// - [ordersDocs]: 検索対象のドキュメント一覧。
+  /// - [invoice]: 解析済みの請求書カプセル。
+  /// - [reservationNumber]: 優先照合する予約番号（省略時は [invoice.relatedOrderId] を使用）。
+  /// - [matchingImageId]: 対応する Google Drive 画像のファイル ID。
+  /// - [fileNameDate]: ファイル名から推測した日付文字列。
+  /// 戻り値: 最適な接続先ドキュメント。見つからない場合は `null`。
   static Map<String, dynamic>? findMatchingOrderWithoutPdf({
     required List<Map<String, dynamic>> ordersDocs,
     required InvoiceCapsule invoice,
@@ -2106,6 +2518,10 @@ class DrivePdfReconnectWorkflow {
     return null;
   }
 
+  /// 任意の値を正の整数としてパースする。
+  ///
+  /// - [raw]: パース対象の値（`int` / `num` / `String` など）。
+  /// 戻り値: 正の整数値。パース不可または 0 以下の場合は `null`。
   static int? _parsePositiveInt(dynamic raw) {
     if (raw == null) return null;
     if (raw is int) return raw > 0 ? raw : null;
@@ -2119,6 +2535,10 @@ class DrivePdfReconnectWorkflow {
     return (parsed != null && parsed > 0) ? parsed : null;
   }
 
+  /// トラック注文ドキュメントに旧形式の埋め込み領収書フィールドが残っているかを判定する。
+  ///
+  /// - [truckDoc]: 判定対象のトラック注文ドキュメント。
+  /// 戻り値: 埋め込み領収書フィールドのいずれかに有効な値がある場合は `true`。
   static bool _hasLegacyEmbeddedReceipt(Map<String, dynamic> truckDoc) {
     for (final key in _legacyEmbeddedReceiptFields) {
       final val = truckDoc[key];
@@ -2129,6 +2549,11 @@ class DrivePdfReconnectWorkflow {
     return false;
   }
 
+  /// 請求書ドキュメントがレンタカー関連の請求書・領収書であるかを判定する。
+  ///
+  /// - [doc]: 判定対象の請求書ドキュメント。
+  /// - [pdfById]: Google Drive ファイル ID から [DrivePdfFile] へのマップ。
+  /// 戻り値: レンタカー関連と判定される場合は `true`。
   static bool _isRentacarInvoiceDoc(
     Map<String, dynamic> doc,
     Map<String, DrivePdfFile> pdfById,
@@ -2160,6 +2585,13 @@ class DrivePdfReconnectWorkflow {
     return false;
   }
 
+  /// PDF メタデータや請求書情報からレンタカー請求書候補であるかを判定する。
+  ///
+  /// - [doc]: 既存の請求書ドキュメント（任意）。
+  /// - [pdfFileMeta]: 対象の Google Drive PDF ファイル情報。
+  /// - [invoice]: 抽出された請求書カプセル。
+  /// - [parentTruckId]: 紐付け先の親トラック注文 ID。
+  /// 戻り値: レンタカー請求書候補と判定される場合は `true`。
   static bool _isRentacarCandidate({
     Map<String, dynamic>? doc,
     required DrivePdfFile pdfFileMeta,
@@ -2189,6 +2621,10 @@ class DrivePdfReconnectWorkflow {
     return false;
   }
 
+  /// 全角英数字・記号および全角スペースを半角 ASCII 文字へ正規化する。
+  ///
+  /// - [input]: 正規化対象の文字列。
+  /// 戻り値: 半角 ASCII へ正規化された文字列。
   static String _toAsciiNormalized(String input) {
     final buf = StringBuffer();
     for (final rune in input.runes) {
@@ -2203,7 +2639,10 @@ class DrivePdfReconnectWorkflow {
     return buf.toString();
   }
 
-  /// PDF テキスト（ニッポンレンタカー PR03 / HP03 / SR03 等）から貸渡日時・返却日時・Slip No・車種情報を抽出する
+  /// PDF テキスト（ニッポンレンタカー PR03 / HP03 / SR03 等）から貸渡日時・返却日時・Slip No・車種情報を抽出する。
+  ///
+  /// - [rawText]: PDF から抽出された生テキスト。
+  /// 戻り値: 抽出結果を格納した [PdfRentalMetadata]。
   static PdfRentalMetadata extractPdfRentalMetadata(String rawText) {
     if (rawText.trim().isEmpty) return const PdfRentalMetadata();
     final normalizedText = rawText.replaceAll('\r\n', '\n');
@@ -2396,7 +2835,10 @@ class DrivePdfReconnectWorkflow {
     );
   }
 
-  /// 車種文字列を正規化カテゴリ（flat_1t / alum_2t_long / alum_2t / van / compact_minivan / standard）に変換する
+  /// 車種文字列を正規化カテゴリ（`flat_1t` / `alum_2t_long` / `alum_2t` / `van` / `compact_minivan` / `standard`）に変換する。
+  ///
+  /// - [raw]: 車種またはクラスコードを含む生文字列。
+  /// 戻り値: 正規化カテゴリ文字列。判定不能な場合は `null`。
   static String? normalizeCarTypeCanonical(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
@@ -2472,12 +2914,21 @@ class DrivePdfReconnectWorkflow {
     return null;
   }
 
+  /// [PdfRentalMetadata] のクラス・コード・車種から正規化車種カテゴリを解決する。
+  ///
+  /// - [meta]: 対象のレンタカー PDF メタデータ。
+  /// 戻り値: 正規化カテゴリ文字列。判定不能な場合は `null`。
   static String? resolvePdfCanonicalCarType(PdfRentalMetadata meta) {
     return normalizeCarTypeCanonical(meta.carClassRaw) ??
         normalizeCarTypeCanonical(meta.classCode) ??
         normalizeCarTypeCanonical(meta.carModelRaw);
   }
 
+  /// トラック予約側の車種と PDF メタデータの車種が互換性を持つかを判定する。
+  ///
+  /// - [truckCarType]: トラック予約ドキュメント上の車種文字列。
+  /// - [pdfMeta]: PDF から抽出した [PdfRentalMetadata]。
+  /// 戻り値: 車種が一致または互換性があると判定される場合は `true`。
   static bool carTypesCompatible(String truckCarType, PdfRentalMetadata pdfMeta) {
     final truckCanon = normalizeCarTypeCanonical(truckCarType);
     final pdfCanon = resolvePdfCanonicalCarType(pdfMeta);
@@ -2501,7 +2952,11 @@ class DrivePdfReconnectWorkflow {
         cleanPdf.contains(cleanTruck);
   }
 
-  /// Google Drive の孤立 PDF が請求書・領収書らしいかを判定する（設計図やマニュアルを誤登録しないため）
+  /// Google Drive の孤立 PDF が請求書・領収書らしいかを判定する（設計図やマニュアルを誤登録しないため）。
+  ///
+  /// - [fileName]: 対象の PDF ファイル名。
+  /// - [mechanical]: 機械 OCR の解析結果（任意）。
+  /// 戻り値: 請求書・領収書と判定される場合は `true`。
   static bool isLikelyInvoiceOrReceiptPdf(
     String fileName, {
     MechanicalOcrResult? mechanical,
@@ -2552,6 +3007,10 @@ class DrivePdfReconnectWorkflow {
     return false;
   }
 
+  /// ドキュメントマップを浅く複製し、`relatedInvoiceIds` リストも独立コピーする。
+  ///
+  /// - [src]: 複製元のドキュメントマップ。
+  /// 戻り値: 複製されたドキュメントマップ。
   static Map<String, dynamic> _cloneDocMap(Map<String, dynamic> src) {
     final copy = Map<String, dynamic>.from(src);
     if (src['relatedInvoiceIds'] is List) {
@@ -2560,7 +3019,17 @@ class DrivePdfReconnectWorkflow {
     return copy;
   }
 
-  /// orders 内に存在する capsuleType=invoice や埋め込み領収書フィールドをすべて invoices コレクションへ移行する
+  /// `orders` 内に存在する `capsuleType=invoice` や埋め込み領収書フィールドをすべて `invoices` コレクションへ移行する。
+  ///
+  /// - [ordersDocs]: 走査対象の注文ドキュメント一覧。
+  /// - [invoicesDocs]: 既存の請求書ドキュメント一覧。
+  /// - [matchedPaymentDocs]: 紐付け先コレクション更新対象の照合済み決済ドキュメント一覧。
+  /// - [drivePdfs]: Google Drive 上の PDF ファイル一覧。
+  /// - [ordersCollectionId]: 注文コレクション ID。
+  /// - [invoicesCollectionId]: 請求書コレクション ID。
+  /// - [baseUrl]: 請求書詳細ページのベース URL。
+  /// - [dryRun]: `true` の場合は Firestore を変更せずメモリ上のコピーのみでシミュレーションする。
+  /// 戻り値: 移行結果リストおよび作業用 `orders` / `invoices` ドキュメント一覧のレコード。
   Future<
       ({
         List<MigratedInvoiceResult> results,
@@ -3080,6 +3549,16 @@ class DrivePdfReconnectWorkflow {
     );
   }
 
+  /// 指定された Slip No. と一致する既存請求書ドキュメントを検索する。
+  ///
+  /// - [slipNo]: 検索対象の伝票番号（Slip No.）。
+  /// - [candidateDates]: 絞り込みに使用する候補日付集合。
+  /// - [candidateAmount]: 絞り込みに使用する候補金額。
+  /// - [invoicesDocs]: 検索対象の請求書ドキュメント一覧。
+  /// - [tmpDir]: PDF ダウンロード用一時ディレクトリ。
+  /// - [downloadedPdfsByFileId]: ダウンロード済み PDF ファイルのキャッシュマップ。
+  /// - [pdfMetaCacheByFileId]: 抽出済み [PdfRentalMetadata] のキャッシュマップ。
+  /// 戻り値: 一致した既存請求書ドキュメント。見つからない場合は `null`。
   Future<Map<String, dynamic>?> _findExistingInvoiceBySlipNo({
     required String slipNo,
     required Set<String> candidateDates,
@@ -3154,7 +3633,20 @@ class DrivePdfReconnectWorkflow {
     return null;
   }
 
-  /// PDF の車種（車の型・クラス）・貸渡開始日/返却日・Slip No を用いて rentacar invoice ↔ トラック予約を再紐付けする
+  /// PDF の車種（車の型・クラス）・貸渡開始日/返却日・Slip No を用いて `rentacar` 請求書とトラック予約を再紐付けする。
+  ///
+  /// - [ordersDocs]: メモリ上の注文ドキュメント一覧。
+  /// - [invoicesDocs]: メモリ上の請求書ドキュメント一覧。
+  /// - [drivePdfs]: Google Drive 上のアクティブな PDF 一覧。
+  /// - [driveImages]: Google Drive 上のアクティブな画像一覧。
+  /// - [ordersCollectionId]: 注文コレクション ID。
+  /// - [invoicesCollectionId]: 請求書コレクション ID。
+  /// - [baseUrl]: 請求書詳細ページのベース URL。
+  /// - [tmpDir]: PDF ダウンロード用一時ディレクトリ。
+  /// - [downloadedPdfsByFileId]: ダウンロード済み PDF ファイルのキャッシュマップ。
+  /// - [pdfMetaCacheByFileId]: 抽出済み [PdfRentalMetadata] のキャッシュマップ。
+  /// - [dryRun]: `true` の場合は Firestore への更新を行わない。
+  /// 戻り値: 再紐付けされた [VehicleRelinkResult] の一覧。
   Future<List<VehicleRelinkResult>> _relinkRentacarInvoicesByVehicleType({
     required List<Map<String, dynamic>> ordersDocs,
     required List<Map<String, dynamic>> invoicesDocs,
@@ -3805,7 +4297,18 @@ class DrivePdfReconnectWorkflow {
     return relinkResults;
   }
 
-  /// invoices 内の PDF がある全ドキュメントに対して機械的 OCR で価格を再検証し、差異があれば確認する
+  /// `invoices` 内の PDF がある全ドキュメントに対して機械的 OCR で価格を再検証し、差異があれば確認する。
+  ///
+  /// - [invoicesDocs]: 検証対象の請求書ドキュメント一覧。
+  /// - [ordersDocs]: ドライラン時に未移行 PDF を含めるための注文ドキュメント一覧。
+  /// - [drivePdfs]: Google Drive 上のアクティブな PDF 一覧。
+  /// - [ordersCollectionId]: 注文コレクション ID。
+  /// - [invoicesCollectionId]: 請求書コレクション ID。
+  /// - [tmpDir]: PDF ダウンロード用一時ディレクトリ。
+  /// - [downloadedPdfsByFileId]: ダウンロード済みローカル PDF のキャッシュマップ。
+  /// - [dryRun]: `true` の場合は Firestore への更新を行わない。
+  /// - [onPriceMismatch]: 価格不一致時の解決コールバック。
+  /// 戻り値: 各請求書の価格検証結果 [PriceCheckItemResult] の一覧。
   Future<List<PriceCheckItemResult>> _verifyInvoicePdfPrices({
     required List<Map<String, dynamic>> invoicesDocs,
     required List<Map<String, dynamic>> ordersDocs,
@@ -4066,7 +4569,11 @@ class DrivePdfReconnectWorkflow {
     return results;
   }
 
-  /// 全 OrderCapsule (orders) および Invoice (invoices) の構造・整合性をチェックし、異常があるものを返す
+  /// 全 `OrderCapsule` (`orders`) および `Invoice` (`invoices`) の構造・整合性をチェックし、異常があるものを返す。
+  ///
+  /// - [ordersDocs]: 検証対象の注文ドキュメント一覧。
+  /// - [invoicesDocs]: 検証対象の請求書ドキュメント一覧。
+  /// 戻り値: 検出された [CapsuleIssue] の一覧。問題がない場合は空リスト。
   static List<CapsuleIssue> validateOrderCapsules(
     List<Map<String, dynamic>> ordersDocs, {
     List<Map<String, dynamic>> invoicesDocs = const [],
@@ -4180,7 +4687,17 @@ class DrivePdfReconnectWorkflow {
     return issues;
   }
 
-  /// 同一日時・同一内容の重複ファイルをグループ化し、直近の1件のみ残して古いものを破棄する
+  /// 同一日時・同一内容の重複ファイルをグループ化し、直近の 1 件のみ残して古いものを破棄する。
+  ///
+  /// - [files]: 重複判定対象の Google Drive ファイル一覧。
+  /// - [ordersDocs]: 参照先 URL を最新ファイルへ張り替えるための注文ドキュメント一覧。
+  /// - [invoicesDocs]: 参照先 URL を最新ファイルへ張り替えるための請求書ドキュメント一覧。
+  /// - [referencedDriveIds]: 参照済み Google Drive ファイル ID の集合（破棄・張り替え時に更新）。
+  /// - [ordersCollectionId]: 注文コレクション ID。
+  /// - [invoicesCollectionId]: 請求書コレクション ID。
+  /// - [urlField]: 張り替え対象の URL フィールド名（`'pdfUrl'` または `'imageUrl'`）。
+  /// - [dryRun]: `true` の場合はゴミ箱移動や Firestore 更新を行わない。
+  /// 戻り値: 保持したファイル一覧 `kept` と破棄したファイル一覧 `discarded` のレコード。
   Future<({List<DrivePdfFile> kept, List<DrivePdfFile> discarded})>
       _deduplicateDriveFiles({
     required List<DrivePdfFile> files,
@@ -4295,7 +4812,10 @@ class DrivePdfReconnectWorkflow {
     return (kept: kept, discarded: discarded);
   }
 
-  /// Gmail のニッポンレンタカー予約メール本文一覧から「予約開始日 / 返却日 (yyyy-MM-dd) -> 予約番号リスト」の辞書を一括生成する
+  /// Gmail のニッポンレンタカー予約メール本文一覧から「予約開始日 / 返却日 (`yyyy-MM-dd`) -> 予約番号リスト」の辞書を一括生成する。
+  ///
+  /// - [emailBodies]: 予約確認メール本文の反復可能オブジェクト。
+  /// 戻り値: 正規化済み日付文字列をキー、重複なしの予約番号リストを値とするマップ。
   static Map<String, List<String>> parseRentacarEmailDictionary(
     Iterable<String> emailBodies,
   ) {
@@ -4338,7 +4858,12 @@ class DrivePdfReconnectWorkflow {
     return dictionary;
   }
 
-  /// 辞書から日付に対応する予約番号（ID）を解決する
+  /// 辞書から日付に対応する予約番号（ID）を解決する。
+  ///
+  /// - [date]: 検索対象の日付文字列（`yyyy-MM-dd` 形式）。
+  /// - [reservationsByDate]: 日付別の予約番号辞書。
+  /// - [ordersDocs]: 複数候補時の未紐付け絞り込みに使用する注文ドキュメント一覧。
+  /// 戻り値: 一意に特定できた予約番号。特定できない場合は空文字。
   static String resolveReservationIdFromDictionary({
     required String date,
     required Map<String, List<String>> reservationsByDate,
@@ -4365,6 +4890,10 @@ class DrivePdfReconnectWorkflow {
     return '';
   }
 
+  /// HTML レポート出力用に特殊文字（`&`, `<`, `>`, `"`, `'`）をエスケープする。
+  ///
+  /// - [input]: エスケープ対象の文字列。
+  /// 戻り値: HTML エスケープ済み文字列。
   static String _escapeHtml(String input) {
     return input
         .replaceAll('&', '&amp;')
@@ -4374,7 +4903,11 @@ class DrivePdfReconnectWorkflow {
         .replaceAll("'", '&#39;');
   }
 
-  /// 孤立 PDF 再接続結果の HTML レポートを生成する
+  /// 孤立 PDF 再接続結果の HTML レポートを生成する。
+  ///
+  /// - [summary]: ワークフロー実行結果の [ReconnectSummary]。
+  /// - [dryRun]: ドライランモードとしてバッジ表示するか。
+  /// 戻り値: 生成された HTML ドキュメント文字列。
   static String buildReconnectHtmlReport(
     ReconnectSummary summary, {
     bool dryRun = false,
@@ -4629,7 +5162,11 @@ class DrivePdfReconnectWorkflow {
 </html>''';
   }
 
-  /// 既存注文の再紐付け結果の HTML レポートを生成する
+  /// 既存注文の再紐付け結果の HTML レポートを生成する。
+  ///
+  /// - [summary]: 既存注文再紐付けフローの [RelinkExistingOrdersSummary]。
+  /// - [dryRun]: ドライランモードとしてバッジ表示するか。
+  /// 戻り値: 生成された HTML ドキュメント文字列。
   static String buildRelinkHtmlReport(
     RelinkExistingOrdersSummary summary, {
     bool dryRun = false,
@@ -4706,6 +5243,11 @@ class DrivePdfReconnectWorkflow {
 </html>''';
   }
 
+  /// 設定アセットまたは環境変数を読み込み、取得失敗時はフォールバック値を返す。
+  ///
+  /// - [key]: 読み込むアセットキーまたは環境変数名。
+  /// - [fallback]: 読み込み失敗時に返すデフォルト値。
+  /// 戻り値: 読み込まれた設定値、または [fallback]。
   Future<String> _readAssetOrDefault(String key, String fallback) async {
     try {
       return await AssetLoader.readAsset(key);

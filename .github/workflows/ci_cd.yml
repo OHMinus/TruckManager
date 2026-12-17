@@ -1,0 +1,249 @@
+name: CI / Build / Auto PR
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test-server:
+    name: Test Server (Dart)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter / Dart
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install shared dependencies
+        working-directory: shared
+        run: dart pub get
+
+      - name: Install server dependencies
+        working-directory: server
+        run: dart pub get
+
+      - name: Run server tests
+        working-directory: server
+        run: dart test
+
+  test-web:
+    name: Test Web App (Flutter)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install shared dependencies
+        working-directory: shared
+        run: dart pub get
+
+      - name: Install Flutter dependencies
+        working-directory: dart
+        run: flutter pub get
+
+      - name: Run Flutter tests
+        working-directory: dart
+        run: flutter test
+
+  build-server:
+    name: Build Server Binaries
+    needs: [test-server, test-web]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter / Dart
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: |
+          (cd shared && dart pub get)
+          (cd server && dart pub get)
+
+      - name: Compile server executables
+        working-directory: server
+        run: |
+          mkdir -p build
+          dart compile exe lib/app.dart -o build/truck_manager_server
+          dart compile exe bin/notify_rentacar.dart -o build/notify_rentacar
+          dart compile exe bin/reconnect_drive_pdfs.dart -o build/reconnect_drive_pdfs
+
+      - name: Upload server build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-binaries
+          path: server/build/
+          retention-days: 14
+
+  build-web:
+    name: Build Flutter Web
+    needs: [test-server, test-web]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: |
+          (cd shared && dart pub get)
+          (cd dart && flutter pub get)
+
+      - name: Build Flutter Web (release)
+        working-directory: dart
+        env:
+          DART_ENV_CONTENT: ${{ secrets.ENV }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DART_ENV_CONTENT}" ]; then
+            echo "::error::Secret ENV is empty or not set."
+            exit 1
+          fi
+          trap 'rm -f .env' EXIT
+          printf '%s\n' "${DART_ENV_CONTENT}" > .env
+          flutter build web --release --dart-define-from-file=.env
+
+      - name: Upload Flutter Web build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-web-build
+          path: dart/build/web/
+          retention-days: 14
+
+  deploy-web:
+    name: Deploy Flutter Web (Firebase Hosting)
+    needs: [build-web]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download Flutter Web build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: flutter-web-build
+          path: dart/build/web
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Firebase CLI
+        run: npm install -g firebase-tools
+
+      - id: auth
+        name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.WORKLOADID }}
+          service_account: ${{ secrets.SERVICEACOUNT }}
+
+      - name: Deploy to Firebase Hosting (cuwo-order-manager)
+        working-directory: dart
+        run: firebase deploy --only hosting:cuwo-order-manager --non-interactive
+
+  auto-pr-upstream:
+    name: Auto PR to koumuten/truckmanager
+    needs: [build-server, build-web]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.repository_owner != 'koumuten'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create or verify Pull Request to koumuten/truckmanager
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_PR_TOKEN }}
+          UPSTREAM_REPO: koumuten/truckmanager
+          BASE_BRANCH: main
+          HEAD_OWNER: ${{ github.repository_owner }}
+          HEAD_BRANCH: main
+          COMMIT_SHA: ${{ github.sha }}
+          WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error::Secret UPSTREAM_PR_TOKEN is not set. Create a PAT with pull_requests:write permission on ${UPSTREAM_REPO} and add it as UPSTREAM_PR_TOKEN."
+            exit 1
+          fi
+
+          AHEAD_BY=$(gh api "repos/${UPSTREAM_REPO}/compare/${BASE_BRANCH}...${HEAD_OWNER}:${HEAD_BRANCH}" --jq '.ahead_by')
+          echo "Commits ahead of ${UPSTREAM_REPO}:${BASE_BRANCH}: ${AHEAD_BY}"
+
+          if [ "${AHEAD_BY}" -eq 0 ]; then
+            echo "No new commits ahead of ${UPSTREAM_REPO}:${BASE_BRANCH}. Skipping PR creation."
+            exit 0
+          fi
+
+          EXISTING_PR_URL=$(gh pr list \
+            --repo "${UPSTREAM_REPO}" \
+            --base "${BASE_BRANCH}" \
+            --head "${HEAD_OWNER}:${HEAD_BRANCH}" \
+            --state open \
+            --json url \
+            --jq '.[0].url // empty')
+
+          if [ -n "${EXISTING_PR_URL}" ]; then
+            echo "An open PR already exists and has been updated with the latest commits: ${EXISTING_PR_URL}"
+            exit 0
+          fi
+
+          SHORT_SHA="${COMMIT_SHA:0:7}"
+          PR_TITLE="chore: sync main from ${HEAD_OWNER} (${SHORT_SHA})"
+          PR_BODY=$(cat <<EOF
+          Automated Pull Request created after all tests and builds passed on \`${HEAD_OWNER}/${HEAD_BRANCH}\`.
+
+          - Commit: \`${COMMIT_SHA}\`
+          - Commits ahead: ${AHEAD_BY}
+          - Workflow Run: ${WORKFLOW_RUN_URL}
+          EOF
+          )
+
+          gh pr create \
+            --repo "${UPSTREAM_REPO}" \
+            --base "${BASE_BRANCH}" \
+            --head "${HEAD_OWNER}:${HEAD_BRANCH}" \
+            --title "${PR_TITLE}" \
+            --body "${PR_BODY}"

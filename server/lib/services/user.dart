@@ -7,8 +7,14 @@ import 'package:shared/capsules.dart';
 class UserService {
   final FirestoreService _firestoreService;
 
+  /// [UserService] インスタンスを生成する。
+  ///
+  /// - [_firestoreService]: `user` コレクションの参照に使用する [FirestoreService]。
   UserService(this._firestoreService);
 
+  /// アセット設定から Firestore データベース名を読み込み、[UserService] を非同期生成する。
+  ///
+  /// 戻り値: 初期化済みの [UserService] インスタンス。
   static Future<UserService> Create() async {
     final collectionId = await AssetLoader.readAsset("FIRESTORE_DB_NAME");
     final firestore = await FirestoreService.create(collectionId);
@@ -17,6 +23,12 @@ class UserService {
 
   static const String defaultColorHex = "333333";
 
+  /// Firestore の `user` ドキュメントマップから [UserCapsule] を生成する。
+  ///
+  /// 色が未設定の場合は [defaultColorHex] を補完する。
+  /// - [doc]: Firestore ドキュメントのフィールドマップ。
+  /// - [fallbackMail]: `address` が欠落している場合に使用するフォールバックメールアドレス。
+  /// 戻り値: 生成された [UserCapsule] インスタンス。
   UserCapsule _capsuleFromDoc(Map<String, dynamic> doc, {String fallbackMail = ""}) {
     final address = (doc['address']?.toString() ?? fallbackMail).trim();
     final name = (doc['name']?.toString() ?? '').trim();
@@ -28,6 +40,10 @@ class UserService {
     );
   }
 
+  /// メールアドレスに一致するユーザーを Firestore の `user` コレクションから検索する。
+  ///
+  /// - [mail]: 検索対象のメールアドレス。
+  /// 戻り値: 一致した [UserCapsule]。未指定・該当なし・エラー時は `null`。
   Future<UserCapsule?> findUserByEmail(String? mail) async {
     final trimmed = (mail ?? '').trim();
     if (trimmed.isEmpty) {
@@ -52,6 +68,11 @@ class UserService {
     return null;
   }
 
+  /// ユーザー名に一致するユーザーを Firestore の `user` コレクションから検索する。
+  ///
+  /// 空文字または `'予約者が不明です'` の場合は検索せず `null` を返す。
+  /// - [name]: 検索対象のユーザー名。
+  /// 戻り値: 一致した [UserCapsule]。該当なし・エラー時は `null`。
   Future<UserCapsule?> findUserByName(String? name) async {
     final trimmed = (name ?? '').trim();
     if (trimmed.isEmpty || trimmed == '予約者が不明です') {
@@ -76,6 +97,11 @@ class UserService {
     return null;
   }
 
+  /// Firestore の `user/default` ドキュメントから既定ユーザー設定を取得する。
+  ///
+  /// ドキュメントが存在しない場合や取得エラー時は [defaultColorHex] を持つフォールバックの [UserCapsule] を返す。
+  /// - [address]: 返却する [UserCapsule] に設定するメールアドレス（任意）。
+  /// 戻り値: 既定ユーザーを表す [UserCapsule]。
   Future<UserCapsule> getDefaultUser({String address = ""}) async {
     try {
       final defaultDoc = await _firestoreService.getDocument(
@@ -102,6 +128,10 @@ class UserService {
     );
   }
 
+  /// メールアドレスに対応するユーザー情報を取得し、見つからない場合は既定ユーザーを返す。
+  ///
+  /// - [mail]: 検索対象のメールアドレス。
+  /// 戻り値: 解決された [UserCapsule]。
   Future<UserCapsule> GetUser(String? mail) async {
     final trimmed = (mail ?? '').trim();
     if (trimmed.isEmpty) {

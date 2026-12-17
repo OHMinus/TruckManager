@@ -11,6 +11,12 @@ class NormalizedCropRect {
   final double bottom;
   final double right;
 
+  /// 正規化済み切り抜き矩形 [NormalizedCropRect] を生成する。
+  ///
+  /// - [top]: 上端の正規化座標（`0.0`〜`1.0`）。
+  /// - [left]: 左端の正規化座標（`0.0`〜`1.0`）。
+  /// - [bottom]: 下端の正規化座標（`0.0`〜`1.0`）。
+  /// - [right]: 右端の正規化座標（`0.0`〜`1.0`）。
   const NormalizedCropRect({
     required this.top,
     required this.left,
@@ -18,12 +24,24 @@ class NormalizedCropRect {
     required this.right,
   });
 
+  /// 任意の値を `double` 型に変換する。
+  ///
+  /// - [value]: 変換元の数値または数値文字列。
+  ///
+  /// 戻り値: 変換に成功した `double` 値。変換できない場合は `null`。
   static double? _toDouble(dynamic value) {
     if (value is num) return value.toDouble();
     if (value is String) return double.tryParse(value.trim());
     return null;
   }
 
+  /// バウンディングボックス配列（`[ymin, xmin, ymax, xmax]`）から [NormalizedCropRect] を生成する。
+  ///
+  /// 0〜1 の正規化値と 0〜1000 のスケール値の双方に対応し、上下マージンと左右端の補正を行う。
+  ///
+  /// - [rawBox]: 4 要素以上の座標リスト。
+  ///
+  /// 戻り値: 有効な矩形であれば [NormalizedCropRect]、不正または極小サイズの場合は `null`。
   static NormalizedCropRect? fromBox2d(dynamic rawBox) {
     if (rawBox is! List || rawBox.length < 4) return null;
     final parsed = <double>[];
@@ -72,6 +90,16 @@ class UsageHistoryEntry {
   final String objectName;
   final NormalizedCropRect? cropRect;
 
+  /// 利用履歴の個別明細を表す [UsageHistoryEntry] を生成する。
+  ///
+  /// - [date]: 利用日（`YYYY-MM-DD` 形式）。
+  /// - [amount]: 利用金額（整数値）。
+  /// - [company]: 店舗または会社名。
+  /// - [category]: 利用種別（給油、洗車など）。
+  /// - [detail]: 明細内容。
+  /// - [memo]: クーポンなどの補足メモ。
+  /// - [objectName]: 表示用の件名。
+  /// - [cropRect]: 元画像内におけるこの明細行の切り抜き領域。
   const UsageHistoryEntry({
     required this.date,
     required this.amount,
@@ -83,6 +111,13 @@ class UsageHistoryEntry {
     this.cropRect,
   });
 
+  /// 会社名・種別・明細からデフォルトの件名（objectName）を組み立てる。
+  ///
+  /// - [company]: 店舗または会社名。
+  /// - [category]: 利用種別。
+  /// - [detail]: 明細内容。
+  ///
+  /// 戻り値: 組み立てられた件名文字列。すべて空の場合は `'領収書'`。
   static String buildDefaultObjectName({
     required String company,
     required String category,
@@ -109,6 +144,14 @@ class UsageHistoryEntry {
     return '領収書';
   }
 
+  /// 利用履歴の日付文字列を `YYYY-MM-DD` 形式へ正規化する。
+  ///
+  /// 年が省略された月日のみの表記には [contextYear]（未指定時は現在年）を補完する。
+  ///
+  /// - [raw]: パース対象の日付文字列。
+  /// - [contextYear]: 年が省略されている場合に補完する西暦年。
+  ///
+  /// 戻り値: 正規化された日付文字列。解釈できない場合はトリム済み文字列をそのまま返す。
   static String _normalizeUsageDate(String raw, {int? contextYear}) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
@@ -141,6 +184,13 @@ class UsageHistoryEntry {
     return trimmed;
   }
 
+  /// JSON マップから [UsageHistoryEntry] インスタンスを生成する。
+  ///
+  /// - [json]: AI 応答から取得した 1 件分の明細 JSON マップ。
+  /// - [contextYear]: 日付に年が含まれない場合に補完する西暦年。
+  /// - [contextServiceName]: 会社名が空の場合にフォールバックとして使うサービス名。
+  ///
+  /// 戻り値: 正規化済みの [UsageHistoryEntry] インスタンス。
   factory UsageHistoryEntry.fromJson(
     Map<String, dynamic> json, {
     int? contextYear,
@@ -183,6 +233,12 @@ class UsageHistoryExtractionResult {
   final String serviceName;
   final List<UsageHistoryEntry> entries;
 
+  /// 利用履歴スクリーンショットの抽出結果 [UsageHistoryExtractionResult] を生成する。
+  ///
+  /// - [contextYear]: 画面ヘッダー等から読み取った西暦年。
+  /// - [contextMonth]: 画面ヘッダー等から読み取った月。
+  /// - [serviceName]: 検出されたサービスまたは店舗名。
+  /// - [entries]: 抽出された個別利用明細のリスト。
   const UsageHistoryExtractionResult({
     this.contextYear,
     this.contextMonth,
@@ -190,6 +246,11 @@ class UsageHistoryExtractionResult {
     this.entries = const [],
   });
 
+  /// 任意の値から非負整数を抽出する。
+  ///
+  /// - [raw]: 変換対象の数値または文字列。
+  ///
+  /// 戻り値: パースに成功した整数値。変換できない場合は `null`。
   static int? _parseOptionalInt(dynamic raw) {
     if (raw == null) return null;
     if (raw is num) return raw.toInt();
@@ -198,6 +259,14 @@ class UsageHistoryExtractionResult {
     return int.tryParse(cleaned);
   }
 
+  /// JSON マップから [UsageHistoryExtractionResult] を生成する。
+  ///
+  /// 金額が 0 以下の明細は自動的に除外される。
+  ///
+  /// - [json]: AI 応答の JSON マップ。
+  /// - [fallbackYear]: `contextYear` が取得できない場合に使用する代替の西暦年。
+  ///
+  /// 戻り値: 生成された [UsageHistoryExtractionResult] インスタンス。
   factory UsageHistoryExtractionResult.fromJson(
     Map<String, dynamic> json, {
     int? fallbackYear,
@@ -232,6 +301,12 @@ class PassbookEntry {
   String type; // 'deposit' or 'withdrawal'
   String description;
 
+  /// 通帳取引明細を表す [PassbookEntry] を生成する。
+  ///
+  /// - [date]: 取引日（`YYYY-MM-DD` 形式）。
+  /// - [amount]: 取引金額（整数値）。
+  /// - [type]: 取引種別（`'deposit'` または `'withdrawal'`）。
+  /// - [description]: 摘要・振込人名義・メモ。
   PassbookEntry({
     required this.date,
     required this.amount,
@@ -239,6 +314,11 @@ class PassbookEntry {
     this.description = '',
   });
 
+  /// JSON マップから [PassbookEntry] を生成する。
+  ///
+  /// - [json]: AI 応答から取得した 1 行分の通帳明細 JSON マップ。
+  ///
+  /// 戻り値: 日付・金額・種別が正規化された [PassbookEntry] インスタンス。
   factory PassbookEntry.fromJson(Map<String, dynamic> json) {
     final rawType = (json['type']?.toString() ?? 'deposit').toLowerCase();
     final normalizedType =
@@ -253,6 +333,11 @@ class PassbookEntry {
     );
   }
 
+  /// 数値またはカンマ・記号付き文字列を整数値へ正規化する。
+  ///
+  /// - [raw]: 変換対象の値。
+  ///
+  /// 戻り値: 変換後の整数値。変換できない場合は `0`。
   static int _normalizeIntValue(dynamic raw) {
     if (raw is num) return raw.toInt();
     if (raw is String) {
@@ -262,6 +347,11 @@ class PassbookEntry {
     return 0;
   }
 
+  /// 日付文字列を `YYYY-MM-DD` 形式に正規化する。
+  ///
+  /// - [raw]: パース対象の日付文字列。
+  ///
+  /// 戻り値: 正規化された日付文字列。解釈できない場合はトリム済み文字列をそのまま返す。
   static String _normalizeDateString(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
@@ -290,6 +380,13 @@ class PassbookMatchSuggestion {
   final double confidenceScore;
   final String reason;
 
+  /// 通帳明細と未払い注文の照合候補 [PassbookMatchSuggestion] を生成する。
+  ///
+  /// - [entryIndex]: 対象となる通帳明細のインデックス。
+  /// - [orderId]: 紐づけ候補となる注文 ID。
+  /// - [confidence]: 確信度ラベル（`'high'` / `'medium'` / `'low'`）。
+  /// - [confidenceScore]: 0.0〜1.0 の確信度スコア。
+  /// - [reason]: 照合根拠の説明テキスト。
   const PassbookMatchSuggestion({
     required this.entryIndex,
     required this.orderId,
@@ -298,6 +395,11 @@ class PassbookMatchSuggestion {
     required this.reason,
   });
 
+  /// JSON マップから [PassbookMatchSuggestion] を生成する。
+  ///
+  /// - [json]: AI 応答の照合結果 JSON マップ。
+  ///
+  /// 戻り値: 確信度スコアを 0.0〜1.0 にクランプした [PassbookMatchSuggestion]。
   factory PassbookMatchSuggestion.fromJson(Map<String, dynamic> json) {
     final conf = (json['confidence']?.toString() ?? 'low').toLowerCase();
     final rawScore = json['confidenceScore'];
@@ -333,6 +435,14 @@ class AiService {
 
   String? lastError;
 
+  /// Gemini API を呼び出し、応答テキストから JSON オブジェクトを抽出して返す。
+  ///
+  /// 404 / 429 / 503 / 504 エラーやタイムアウト時は [_models] の次候補モデルへ
+  /// フォールバックしながらリトライする。失敗時は [lastError] にメッセージを設定する。
+  ///
+  /// - [requestBody]: Gemini `generateContent` エンドポイントへ送信するリクエストボディ。
+  ///
+  /// 戻り値: デコードされた JSON マップ。失敗時は `null`。
   Future<Map<String, dynamic>?> _callGeminiJson(
     Map<String, dynamic> requestBody,
   ) async {
@@ -428,6 +538,11 @@ class AiService {
     }
   }
 
+  /// 請求書・領収書・レシート画像を Gemini API で解析し [InvoiceCapsule] を抽出する。
+  ///
+  /// - [imageFile]: 解析対象の画像ファイル。
+  ///
+  /// 戻り値: 抽出・正規化された [InvoiceCapsule]。解析に失敗した場合は `null`。
   Future<InvoiceCapsule?> extractInvoiceData(XFile imageFile) async {
     final imageBytes = await imageFile.readAsBytes();
     final imageBase64 = base64Encode(imageBytes);
@@ -473,7 +588,12 @@ class AiService {
     return InvoiceCapsule.fromJson(jsonMap);
   }
 
-  /// 利用履歴スクリーンショットから個別の利用明細と切り抜き領域 (box_2d) を抽出する
+  /// 利用履歴スクリーンショットから個別の利用明細と切り抜き領域 (`box_2d`) を抽出する。
+  ///
+  /// - [imageFile]: 解析対象の利用履歴スクリーンショット画像。
+  /// - [fallbackYear]: 画面から年が読み取れない場合に使用するフォールバック年。
+  ///
+  /// 戻り値: 抽出結果の [UsageHistoryExtractionResult]。失敗時は `null`。
   Future<UsageHistoryExtractionResult?> extractUsageHistoryEntries(
     XFile imageFile, {
     int? fallbackYear,
@@ -513,7 +633,13 @@ class AiService {
     );
   }
 
-  /// 通帳の写真・スクリーンショットから取引明細をすべて抽出する
+  /// 通帳の写真・スクリーンショットから取引明細をすべて抽出する。
+  ///
+  /// 金額が 0 以下の行は結果から除外される。
+  ///
+  /// - [imageFile]: 解析対象の通帳または入出金明細画像。
+  ///
+  /// 戻り値: 抽出された [PassbookEntry] のリスト。API 呼び出しに失敗した場合は `null`。
   Future<List<PassbookEntry>?> extractPassbookEntries(XFile imageFile) async {
     final imageBytes = await imageFile.readAsBytes();
     final imageBase64 = base64Encode(imageBytes);
@@ -552,7 +678,12 @@ class AiService {
         .toList();
   }
 
-  /// 通帳明細と未払い注文リストを AI で 1対1 照合する
+  /// 通帳明細と未払い注文リストを AI で 1 対 1 照合し、対応候補を返す。
+  ///
+  /// - [entries]: 照合対象の通帳明細リスト。
+  /// - [ordersJson]: 未払い注文情報の JSON マップリスト。
+  ///
+  /// 戻り値: 注文 ID が空でない [PassbookMatchSuggestion] のリスト。
   Future<List<PassbookMatchSuggestion>> matchPassbookEntriesToOrders({
     required List<PassbookEntry> entries,
     required List<Map<String, dynamic>> ordersJson,
@@ -623,6 +754,11 @@ ${jsonEncode(ordersJson)}
         .toList();
   }
 
+  /// AI 応答の文字列値をトリムし、`'不明'` や `'null'` を空文字へ正規化する。
+  ///
+  /// - [raw]: 正規化対象の値。
+  ///
+  /// 戻り値: クリーンアップ後の文字列。無効値の場合は空文字 `''`。
   String _cleanStringValue(dynamic raw) {
     if (raw == null) return '';
     final trimmed = raw.toString().trim();
@@ -634,6 +770,11 @@ ${jsonEncode(ordersJson)}
     return trimmed;
   }
 
+  /// 合計金額の値を整数へ正規化する。
+  ///
+  /// - [rawAmount]: 数値またはカンマ・記号を含む金額文字列。
+  ///
+  /// 戻り値: パースされた整数金額。解釈できない場合は `0`。
   int _normalizeTotalAmount(dynamic rawAmount) {
     if (rawAmount is num) {
       return rawAmount.toInt();
@@ -645,6 +786,14 @@ ${jsonEncode(ordersJson)}
     return 0;
   }
 
+  /// 画像バイト列のマジックバイトから MIME タイプを判定する。
+  ///
+  /// バイト列から判別できない場合は [fileName] の拡張子による判定へフォールバックする。
+  ///
+  /// - [bytes]: 画像のバイナリデータ。
+  /// - [fileName]: フォールバック判定に使用するファイル名。
+  ///
+  /// 戻り値: 判定された MIME タイプ文字列（例: `'image/png'`）。
   String _detectImageMimeType(Uint8List bytes, String fileName) {
     if (bytes.length >= 8 &&
         bytes[0] == 0x89 &&
@@ -695,6 +844,11 @@ ${jsonEncode(ordersJson)}
     return _getMimeType(fileName);
   }
 
+  /// ファイルパスの拡張子から画像の MIME タイプを推定する。
+  ///
+  /// - [path]: 判定対象のファイル名またはパス。
+  ///
+  /// 戻り値: 拡張子に対応する MIME タイプ。該当しない場合は `'image/jpeg'`。
   String _getMimeType(String path) {
     final lowerPath = path.toLowerCase();
     if (lowerPath.endsWith('.png')) {

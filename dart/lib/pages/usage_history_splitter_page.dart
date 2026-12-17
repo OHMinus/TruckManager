@@ -17,6 +17,11 @@ class _SourceScreenshot {
   final XFile? xFile;
   bool analyzed = false;
 
+  /// スクリーンショット元データを作成する。
+  ///
+  /// - [name]: ファイル名。
+  /// - [bytes]: 画像のバイナリデータ。
+  /// - [xFile]: ピッカーから取得した元ファイル情報（任意）。
   _SourceScreenshot({
     required this.name,
     required this.bytes,
@@ -41,6 +46,20 @@ class _SplitReceiptItem {
   List<OrderRecord> dbDuplicates = const [];
   bool hasInBatchDuplicate = false;
 
+  /// 分割された1件分の領収書データを作成する。
+  ///
+  /// - [date]: 取引日（YYYY-MM-DD 形式など）。
+  /// - [amount]: 金額（円）。
+  /// - [company]: 発行会社または店舗名。
+  /// - [objectName]: 件名または内容。
+  /// - [memo]: メモや内訳。
+  /// - [reserver]: 担当者名。
+  /// - [state]: 支払いステータス（デフォルトは支払済み）。
+  /// - [linkedTruckOrderId]: 連携先のトラック予約 ID（任意）。
+  /// - [sourceImageIndex]: 元となるスクリーンショットのインデックス（任意）。
+  /// - [cropRect]: 正規化済みの切り抜き範囲（任意）。
+  /// - [useCroppedImage]: 切り抜き画像を使用するかどうか（未指定時は [cropRect] の有無で決定）。
+  /// - [croppedPreviewBytes]: 切り抜きプレビュー画像のバイナリデータ（任意）。
   _SplitReceiptItem({
     required this.date,
     required this.amount,
@@ -56,6 +75,9 @@ class _SplitReceiptItem {
     this.croppedPreviewBytes,
   }) : useCroppedImage = useCroppedImage ?? (cropRect != null);
 
+  /// 切り抜きが有効な場合に、Flutter の [Rect] 形式へ変換した正規化切り抜き範囲を返す。
+  ///
+  /// 戻り値: 有効な切り抜き範囲の [Rect]。無効または未設定の場合は `null`。
   Rect? get activeFlutterCropRect {
     if (!useCroppedImage || cropRect == null) return null;
     return Rect.fromLTRB(
@@ -75,6 +97,14 @@ class _SavedReceiptSummary {
   final bool uploadedToDrive;
   final String? driveWarning;
 
+  /// 保存完了した領収書のサマリー情報を作成する。
+  ///
+  /// - [id]: 保存された注文ドキュメントの ID。
+  /// - [date]: 登録された日付文字列。
+  /// - [amount]: 登録された金額（円）。
+  /// - [objectName]: 登録された件名。
+  /// - [uploadedToDrive]: Google Drive へのアップロードに成功したかどうか。
+  /// - [driveWarning]: Google Drive 保存失敗時の警告メッセージ（任意）。
   const _SavedReceiptSummary({
     required this.id,
     required this.date,
@@ -91,6 +121,13 @@ class UsageHistorySplitterPage extends StatefulWidget {
   final Future<List<OrderRecord>> Function()? loadOrdersOverride;
   final List<UsageHistoryEntry>? initialEntriesForTest;
 
+  /// 利用履歴から領収書を分割登録するページを生成する。
+  ///
+  /// - [key]: ウィジェットの識別キー。
+  /// - [initialOrderId]: 初期連携先として指定するトラック予約 ID（任意）。
+  /// - [initialDate]: 日付の既定値や年補完に用いる基準日文字列（任意）。
+  /// - [loadOrdersOverride]: テスト等で注文読み込み処理を差し替えるコールバック（任意）。
+  /// - [initialEntriesForTest]: テスト用に初期表示する利用履歴エントリ一覧（任意）。
   const UsageHistorySplitterPage({
     super.key,
     this.initialOrderId,
@@ -99,6 +136,9 @@ class UsageHistorySplitterPage extends StatefulWidget {
     this.initialEntriesForTest,
   });
 
+  /// このウィジェットの状態を生成する。
+  ///
+  /// 戻り値: [_UsageHistorySplitterPageState] のインスタンス。
   @override
   State<UsageHistorySplitterPage> createState() =>
       _UsageHistorySplitterPageState();
@@ -114,6 +154,9 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
       TextEditingController();
 
   FirestoreService? _firestoreServiceInstance;
+  /// 遅延初期化された [FirestoreService] インスタンスを取得する。
+  ///
+  /// 戻り値: [FirestoreService] のインスタンス。
   FirestoreService get _firestoreService =>
       _firestoreServiceInstance ??= FirestoreService();
 
@@ -132,6 +175,7 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
   bool _addReceiptFooter = true;
   bool _uploadToDrive = true;
 
+  /// テスト用初期エントリの展開と参照用注文データの読み込みを開始する。
   @override
   void initState() {
     super.initState();
@@ -154,17 +198,24 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     _loadReferenceData();
   }
 
+  /// 共通担当者入力コントローラーを破棄してリソースを解放する。
   @override
   void dispose() {
     _commonReserverController.dispose();
     super.dispose();
   }
 
+  /// 前後の空白を除去した初期連携先の注文 ID を返す。
+  ///
+  /// 戻り値: 空でない注文 ID。未指定または空白のみの場合は `null`。
   String? get _trimmedInitialOrderId {
     final trimmed = widget.initialOrderId?.trim() ?? '';
     return trimmed.isNotEmpty ? trimmed : null;
   }
 
+  /// 既定の日付文字列（YYYY-MM-DD 形式）を返す。
+  ///
+  /// 戻り値: [widget.initialDate] を解釈できた場合はその日付、できない場合は本日日付の文字列。
   String _defaultDateStr() {
     final parsed = FirestoreService.parseFlexibleDate(widget.initialDate);
     return parsed != null
@@ -172,6 +223,7 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
         : DateFormat('yyyy-MM-dd').format(DateTime.now());
   }
 
+  /// 連携候補のトラック予約一覧と重複判定用の既存請求書インデックスを読み込む。
   Future<void> _loadReferenceData() async {
     setState(() => _isLoadingOrders = true);
     try {
@@ -215,6 +267,11 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     }
   }
 
+  /// 既存の請求書レコードから重複判定用の日付キー（YYYY-MM-DD 形式）を抽出する。
+  ///
+  /// - [record]: 日付を抽出する注文レコード。
+  ///
+  /// 戻り値: 正規化された日付文字列。解釈できない場合は空文字。
   String _extractInvoiceDateKey(OrderRecord record) {
     final candidates = [
       record.raw['receiptDate']?.toString(),
@@ -230,6 +287,11 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     return '';
   }
 
+  /// 既存の請求書レコードから重複判定用の金額を抽出する。
+  ///
+  /// - [record]: 金額を抽出する注文レコード。
+  ///
+  /// 戻り値: 抽出された正の金額（円）。取得できない場合は `0`。
   int _extractInvoiceAmount(OrderRecord record) {
     final candidates = [
       record.raw['receiptAmount'],
@@ -246,6 +308,7 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     return 0;
   }
 
+  /// 未連携の各領収書アイテムに対し、日付から推測されるトラック予約 ID を自動で紐づける。
   void _autoLinkUnlinkedItems() {
     if (_allTruckOrders.isEmpty || _items.isEmpty) return;
     bool changed = false;
@@ -265,6 +328,11 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     }
   }
 
+  /// 指定された日付文字列に基づき、最も適切な連携先トラック予約 ID を推測する。
+  ///
+  /// - [dateStr]: 領収書の日付文字列。
+  ///
+  /// 戻り値: 推測されたトラック予約 ID。該当する候補がない場合は `null`。
   String? _suggestTruckOrderId(String dateStr) {
     if (_trimmedInitialOrderId != null) {
       return _trimmedInitialOrderId;
@@ -281,6 +349,9 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     return null;
   }
 
+  /// 全領収書アイテムの DB 重複およびバッチ内重複フラグを再計算する。
+  ///
+  /// - [autoUncheckDbDuplicates]: `true` の場合、DB 重複候補が見つかったアイテムの選択状態を自動で解除する。
   void _refreshDuplicateFlags({bool autoUncheckDbDuplicates = false}) {
     final inBatchCounts = <String, int>{};
     for (final item in _items) {
@@ -306,12 +377,19 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     });
   }
 
+  /// 日付文字列と金額から重複判定用の複合キーを生成する。
+  ///
+  /// - [dateStr]: 日付文字列。
+  /// - [amount]: 金額（円）。
+  ///
+  /// 戻り値: `YYYY-MM-DD_金額` 形式のキー。日付が不正または金額が 0 以下の場合は空文字。
   String _itemDuplicateKey(String dateStr, int amount) {
     final parsed = FirestoreService.parseFlexibleDate(dateStr);
     if (parsed == null || amount <= 0) return '';
     return '${DateFormat('yyyy-MM-dd').format(parsed)}_$amount';
   }
 
+  /// ギャラリーから利用履歴のスクリーンショット画像を複数選択して追加する。
   Future<void> _pickMultiImages() async {
     try {
       final picked = await _picker.pickMultiImage(
@@ -343,6 +421,7 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     }
   }
 
+  /// カメラで画像を撮影し、スクリーンショット一覧に追加する。
   Future<void> _pickCameraImage() async {
     try {
       final XFile? image = await _picker.pickImage(
@@ -371,6 +450,9 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     }
   }
 
+  /// 指定されたインデックスのスクリーンショットを削除し、各アイテムの画像参照インデックスを補正する。
+  ///
+  /// - [index]: 削除するスクリーンショットのインデックス。
   void _removeScreenshot(int index) {
     if (index < 0 || index >= _screenshots.length) return;
     setState(() {
@@ -388,6 +470,7 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     });
   }
 
+  /// 選択されたスクリーンショットを AI で解析し、個別の領収書アイテムに分割・追加する。
   Future<void> _analyzeScreenshots() async {
     if (_screenshots.isEmpty) return;
 
@@ -500,6 +583,9 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     }
   }
 
+  /// 指定された領収書アイテムの現在の切り抜き範囲に基づき、プレビュー画像を再生成する。
+  ///
+  /// - [item]: プレビュー画像を再生成する領収書アイテム。
   Future<void> _regenerateCropPreview(_SplitReceiptItem item) async {
     final idx = item.sourceImageIndex;
     if (idx == null || idx < 0 || idx >= _screenshots.length) {
@@ -524,6 +610,9 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     }
   }
 
+  /// 指定された領収書アイテムの切り抜き範囲をスライダーで調整するダイアログを表示する。
+  ///
+  /// - [itemIndex]: 調整対象となる領収書アイテムのインデックス。
   Future<void> _showCropAdjustDialog(int itemIndex) async {
     final item = _items[itemIndex];
     final srcIdx = item.sourceImageIndex;
@@ -674,6 +763,9 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     }
   }
 
+  /// 領収書アイテムを編集または手動で新規追加するダイアログを表示し、結果を反映する。
+  ///
+  /// - [editIndex]: 編集対象アイテムのインデックス。`null` の場合は新規追加モードで開く。
   Future<void> _editOrAddItem({int? editIndex}) async {
     final existing = editIndex != null ? _items[editIndex] : null;
     final dateCtrl = TextEditingController(
@@ -930,6 +1022,13 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     _refreshDuplicateFlags();
   }
 
+  /// 連携先のトラック予約をラジオボタンで選択するダイアログを表示する。
+  ///
+  /// - [title]: ダイアログのタイトル文字列。
+  /// - [currentOrderId]: 現在選択されているトラック予約 ID（未連携の場合は `null`）。
+  /// - [referenceDateStr]: 候補の絞り込み・順位付けに用いる基準日文字列（任意）。
+  ///
+  /// 戻り値: 選択されたトラック予約 ID（連携解除時は空文字）。キャンセル時は `null`。
   Future<String?> _pickTruckOrderDialog({
     required String title,
     required String? currentOrderId,
@@ -1045,6 +1144,9 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     );
   }
 
+  /// 指定された領収書アイテムの連携先トラック予約をダイアログから変更する。
+  ///
+  /// - [index]: 連携先を変更する領収書アイテムのインデックス。
   Future<void> _selectTruckOrderForItem(int index) async {
     final item = _items[index];
     final selected = await _pickTruckOrderDialog(
@@ -1058,6 +1160,7 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     });
   }
 
+  /// 選択中の全領収書アイテムに対して、同一のトラック予約を一括で連携設定する。
   Future<void> _bulkLinkTruckOrder() async {
     final selectedItems = _items.where((e) => e.selected).toList();
     if (selectedItems.isEmpty) return;
@@ -1075,6 +1178,11 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     });
   }
 
+  /// トラック予約 ID から画面表示用のラベル文字列を解決する。
+  ///
+  /// - [orderId]: 解決対象のトラック予約 ID。
+  ///
+  /// 戻り値: 日付と件名を含む表示用ラベル。未連携の場合は未連携メッセージ。
   String _resolveTruckOrderLabel(String? orderId) {
     if (orderId == null || orderId.isEmpty) return '未連携（単独で保存）';
     final matched = _allTruckOrders.where((o) => o.id == orderId).toList();
@@ -1085,6 +1193,7 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     return '${rec.capsule.date} | $name';
   }
 
+  /// 選択された領収書アイテムを検証し、画像加工・Google Drive 保存・Firestore 登録を一括実行する。
   Future<void> _saveAllSelected() async {
     final selectedItems = _items.where((e) => e.selected).toList();
     if (selectedItems.isEmpty) {
@@ -1356,6 +1465,11 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     }
   }
 
+  /// 利用履歴分割登録ページの UI を構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  ///
+  /// 戻り値: スクリーンショット選択、分割明細一覧、一括保存オプションを含むページウィジェット。
   @override
   Widget build(BuildContext context) {
     final busy = _isAnalyzing || _isSaving;
@@ -1436,6 +1550,11 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     );
   }
 
+  /// スクリーンショットの選択・プレビュー・AI 解析ボタンを含むカードセクションを構築する。
+  ///
+  /// - [busy]: 解析または保存処理の実行中かどうか。
+  ///
+  /// 戻り値: スクリーンショット選択セクションのウィジェット。
   Widget _buildScreenshotSection(bool busy) {
     return Card(
       elevation: 2,
@@ -1613,6 +1732,13 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     );
   }
 
+  /// 分割された領収書アイテムの一覧と一括操作ボタンを含むカードセクションを構築する。
+  ///
+  /// - [busy]: 解析または保存処理の実行中かどうか。
+  /// - [selectedCount]: 現在選択されている領収書アイテムの件数。
+  /// - [selectedTotal]: 現在選択されている領収書アイテムの合計金額（円）。
+  ///
+  /// 戻り値: 分割明細確認セクションのウィジェット。
   Widget _buildSplitItemsSection(
     bool busy,
     int selectedCount,
@@ -1733,6 +1859,12 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     );
   }
 
+  /// 分割された1件分の領収書カードウィジェットを構築する。
+  ///
+  /// - [index]: 対象となる領収書アイテムのインデックス。
+  /// - [busy]: 解析または保存処理の実行中かどうか。
+  ///
+  /// 戻り値: 選択状態・プレビュー画像・連携先・操作ボタンを備えたカードウィジェット。
   Widget _buildSplitItemCard(int index, bool busy) {
     final item = _items[index];
     final isPaid = item.state == model.State.paid;
@@ -1971,6 +2103,11 @@ class _UsageHistorySplitterPageState extends State<UsageHistorySplitterPage> {
     );
   }
 
+  /// 共通担当者や画像フッター・Google Drive 保存の有無を設定するオプションカードを構築する。
+  ///
+  /// - [busy]: 解析または保存処理の実行中かどうか。
+  ///
+  /// 戻り値: 一括保存オプションカードのウィジェット。
   Widget _buildBatchOptionsCard(bool busy) {
     return Card(
       elevation: 2,
@@ -2027,11 +2164,20 @@ class _StatusBadge extends StatelessWidget {
   final String label;
   final Color color;
 
+  /// ステータスバッジウィジェットを生成する。
+  ///
+  /// - [label]: バッジに表示するラベル文字列。
+  /// - [color]: バッジの文字色および枠線・背景の基調色。
   const _StatusBadge({
     required this.label,
     required this.color,
   });
 
+  /// 角丸のステータスバッジ UI を構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  ///
+  /// 戻り値: 装飾されたラベルバッジのウィジェット。
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -2059,6 +2205,12 @@ class _CropOverlayPainter extends CustomPainter {
   final double bottom;
   final double right;
 
+  /// 切り抜き範囲オーバーレイのペインターを生成する。
+  ///
+  /// - [top]: 上端の正規化座標（0.0〜1.0）。
+  /// - [left]: 左端の正規化座標（0.0〜1.0）。
+  /// - [bottom]: 下端の正規化座標（0.0〜1.0）。
+  /// - [right]: 右端の正規化座標（0.0〜1.0）。
   const _CropOverlayPainter({
     required this.top,
     required this.left,
@@ -2066,6 +2218,10 @@ class _CropOverlayPainter extends CustomPainter {
     required this.right,
   });
 
+  /// 切り抜き範囲外を半透明マスクで覆い、切り抜き領域の枠線を描画する。
+  ///
+  /// - [canvas]: 描画対象のキャンバス。
+  /// - [size]: 描画領域のサイズ。
   @override
   void paint(Canvas canvas, Size size) {
     final cropRect = Rect.fromLTRB(
@@ -2090,6 +2246,11 @@ class _CropOverlayPainter extends CustomPainter {
     canvas.drawRect(cropRect, borderPaint);
   }
 
+  /// 切り抜き範囲の座標が変更された場合に再描画が必要であることを判定する。
+  ///
+  /// - [oldDelegate]: 前回の描画で使用されたペインター。
+  ///
+  /// 戻り値: いずれかの座標が変化していれば `true`。
   @override
   bool shouldRepaint(covariant _CropOverlayPainter oldDelegate) {
     return oldDelegate.top != top ||

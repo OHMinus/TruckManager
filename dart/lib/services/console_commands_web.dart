@@ -6,6 +6,11 @@ import 'package:flutter/foundation.dart';
 
 import 'firestore_service.dart';
 
+/// Web ブラウザの DevTools コンソールから呼び出せるグローバル関数を登録する。
+///
+/// `truckManagerRefresh` / `tmRefresh`（キャッシュ強制リフレッシュ）と
+/// `truckManagerCacheStats` / `tmCacheStats`（キャッシュ統計取得）を
+/// `globalContext` に公開する。
 void registerPlatformConsoleCommands() {
   final refreshFn = () {
     debugPrint('🔄 [ConsoleCommand] Firestore キャッシュの強制リフレッシュを開始します...');

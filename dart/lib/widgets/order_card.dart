@@ -11,6 +11,14 @@ class OrderCard extends StatelessWidget {
   final bool showDate;
   final int? overrideAmount;
 
+  /// 注文・請求書レコードをカード形式で表示する [OrderCard] ウィジェットを生成する。
+  ///
+  /// - [key]: ウィジェットツリー内で識別するためのキー。
+  /// - [record]: 表示対象の [OrderRecord]。
+  /// - [resolvedEventName]: タイトルとして優先表示する解決済みイベント名。
+  /// - [onTap]: カードタップ時に実行されるコールバック。
+  /// - [showDate]: カード内に基準日付を表示するかどうか（既定値は `true`）。
+  /// - [overrideAmount]: レコードの金額の代わりに表示する上書き金額（円）。
   const OrderCard({
     super.key,
     required this.record,
@@ -20,6 +28,11 @@ class OrderCard extends StatelessWidget {
     this.overrideAmount,
   });
 
+  /// レコード種別と支払状態に応じた表示用種別ラベルを返す。
+  ///
+  /// - [record]: ラベルを判定する対象の [OrderRecord]。
+  ///
+  /// 戻り値: `'トラック予約'`、`'レンタカー領収書'` などの種別ラベル文字列。
   String _typeLabel(OrderRecord record) {
     final capsule = record.capsule;
     if (capsule.isInvoice) {
@@ -33,6 +46,9 @@ class OrderCard extends StatelessWidget {
     return 'トラック予約';
   }
 
+  /// カード内に補足情報として表示するサブメタ情報（会社名・車種・予約者）を抽出する。
+  ///
+  /// 戻り値: 最初に見つかった非空のメタ情報文字列。該当がない場合は `null`。
   String? _secondaryMeta() {
     final raw = record.raw;
     final capsule = record.capsule;
@@ -47,6 +63,11 @@ class OrderCard extends StatelessWidget {
     return null;
   }
 
+  /// 注文・請求書カード UI を構築する。
+  ///
+  /// - [context]: ウィジェットのビルドコンテキスト。
+  ///
+  /// 戻り値: タップ可能な [Card] ウィジェット。
   @override
   Widget build(BuildContext context) {
     final capsule = record.capsule;
@@ -189,6 +210,12 @@ class _MiniPill extends StatelessWidget {
   final Color backgroundColor;
   final Color? borderColor;
 
+  /// 小さなバッジ（ピル）表示用の [_MiniPill] ウィジェットを生成する。
+  ///
+  /// - [label]: バッジ内に表示するテキスト。
+  /// - [textColor]: テキストの色。
+  /// - [backgroundColor]: バッジの背景色。
+  /// - [borderColor]: 任意の枠線色。
   const _MiniPill({
     required this.label,
     required this.textColor,
@@ -196,6 +223,11 @@ class _MiniPill extends StatelessWidget {
     this.borderColor,
   });
 
+  /// ピル型バッジの UI を構築する。
+  ///
+  /// - [context]: ウィジェットのビルドコンテキスト。
+  ///
+  /// 戻り値: 装飾された [Container] ウィジェット。
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -221,11 +253,20 @@ class _IconMetaText extends StatelessWidget {
   final IconData icon;
   final String text;
 
+  /// アイコンと短いメタテキストを横並びで表示する [_IconMetaText] ウィジェットを生成する。
+  ///
+  /// - [icon]: 先頭に表示するアイコンデータ。
+  /// - [text]: アイコンの隣に表示するテキスト。
   const _IconMetaText({
     required this.icon,
     required this.text,
   });
 
+  /// アイコン付きメタ情報行の UI を構築する。
+  ///
+  /// - [context]: ウィジェットのビルドコンテキスト。
+  ///
+  /// 戻り値: アイコンと省略表示対応テキストを含む [Row] ウィジェット。
   @override
   Widget build(BuildContext context) {
     return Row(

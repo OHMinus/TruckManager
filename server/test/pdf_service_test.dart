@@ -2,6 +2,7 @@ import 'package:shared/capsules.dart';
 import 'package:test/test.dart';
 import 'package:truck_manager/services/pdf_service.dart';
 
+/// [PdfService] の Gemini JSON パース・フォールバック判定・マージ処理の単体テストを実行する。
 void main() {
   group('PdfService.parseGeminiInvoiceJson', () {
     test('parses valid JSON response', () {

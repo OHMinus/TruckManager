@@ -2,6 +2,17 @@ import 'package:dart/services/firestore_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared/capsules.dart' as model;
 
+/// テスト用の [OrderRecord] インスタンスを生成する。
+///
+/// - [id]: ドキュメントID。
+/// - [date]: 対象日時文字列。
+/// - [objectName]: 行事名・案件名。
+/// - [price]: 金額文字列。
+/// - [reserver]: 予約者名。
+/// - [capsuleType]: カプセル種別（`'truck'` または `'invoice'`）。
+/// - [state]: 注文ステータス。
+/// - [extraRaw]: 生データマップに追加する任意フィールド。
+/// 戻り値: 指定されたフィールドを持つテスト用 [OrderRecord]。
 OrderRecord _makeOrderRecord({
   required String id,
   String date = '2026-12-10',
@@ -37,6 +48,7 @@ OrderRecord _makeOrderRecord({
   );
 }
 
+/// Firestore 注文マージ・重複候補検出・URL解決ロジックの単体テストを実行する。
 void main() {
   group('hasExactSameDateTime & hasExactSameDateTimeRaw', () {
     test('matches identical YYYY-MM-DD dates and equivalent formats', () {

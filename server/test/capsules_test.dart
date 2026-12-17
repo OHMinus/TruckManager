@@ -2,6 +2,7 @@
 import 'package:test/test.dart';
 import 'package:shared/capsules.dart';
 
+/// [InvoiceCapsule] および [OrderCapsule] のパース・シリアライズ単体テストを実行する。
 void main() {
   group('InvoiceCapsule', () {
     const pdfText = '''

@@ -20,6 +20,14 @@ class InvoiceUploaderPage extends StatefulWidget {
   final String? initialStateName;
   final String? initialCategory;
 
+  /// 請求書・領収書アップロード画面を生成する。
+  ///
+  /// - [key]: ウィジェットキー。
+  /// - [initialOrderId]: 初期選択する連携先トラック予約 ID。
+  /// - [editOrderId]: 編集対象の既存請求書・領収書オーダー ID。
+  /// - [initialDate]: 請求日の初期値文字列。
+  /// - [initialStateName]: ステータスの初期値名。
+  /// - [initialCategory]: 請求・領収書区分の初期値（`'rentacar'` または `'related'`）。
   const InvoiceUploaderPage({
     super.key,
     this.initialOrderId,
@@ -29,6 +37,9 @@ class InvoiceUploaderPage extends StatefulWidget {
     this.initialCategory,
   });
 
+  /// このウィジェットの状態オブジェクトを生成する。
+  ///
+  /// 戻り値: [_InvoiceUploaderPageState] のインスタンス。
   @override
   State<InvoiceUploaderPage> createState() => _InvoiceUploaderPageState();
 }
@@ -69,6 +80,7 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
   List<TruckOrderCandidate> _candidates = [];
   String? _selectedTruckOrderId;
 
+  /// 初期パラメータをフォームへ反映し、トラック予約一覧の読み込みを開始する。
   @override
   void initState() {
     super.initState();
@@ -92,6 +104,10 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     _loadTruckOrders();
   }
 
+  /// ステータス名文字列に対応する [model.State] を返す。
+  ///
+  /// - [name]: パース対象のステータス名。
+  /// 戻り値: 一致する [model.State]。該当しない場合や空の場合は `null`。
   model.State? _parseState(String? name) {
     if (name == null || name.isEmpty) return null;
     for (final s in model.State.values) {
@@ -100,6 +116,7 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     return null;
   }
 
+  /// 各種テキストコントローラとリスナーを破棄する。
   @override
   void dispose() {
     _dateController.removeListener(_recalculateCandidates);
@@ -113,6 +130,7 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     super.dispose();
   }
 
+  /// トラック予約一覧および編集対象の既存レコードを Firestore から読み込む。
   Future<void> _loadTruckOrders() async {
     setState(() => _isLoadingOrders = true);
     final orders = await _firestoreService.getTruckOrders();
@@ -134,6 +152,10 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     _recalculateCandidates();
   }
 
+  /// 既存の請求書・領収書レコードの内容を各フォーム項目と状態へ反映する。
+  ///
+  /// - [record]: 反映元の既存オーダーレコード。
+  /// - [overrideState]: 初期パラメータ等で上書き指定されたステータス。
   void _applyExistingRecord(
     OrderRecord record, {
     model.State? overrideState,
@@ -188,6 +210,7 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     });
   }
 
+  /// 入力中の請求日をもとに連携候補となるトラック予約を再計算する。
   void _recalculateCandidates() {
     final parsedDate = FirestoreService.parseFlexibleDate(_dateController.text);
     if (parsedDate == null) {
@@ -201,6 +224,9 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     });
   }
 
+  /// 指定された取得元から請求書・領収書の画像を選択し、バイト列を読み込む。
+  ///
+  /// - [source]: 画像の取得元（ギャラリーまたはカメラ）。
   Future<void> _pickImage(ImageSource source) async {
     try {
       final XFile? image = await _picker.pickImage(
@@ -224,6 +250,7 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     }
   }
 
+  /// 選択中の画像とプレビュー用バイト列をクリアする。
   void _clearImage() {
     setState(() {
       _selectedImage = null;
@@ -231,6 +258,7 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     });
   }
 
+  /// 選択中の画像から AI で請求書情報を抽出し、フォーム項目と連携候補を更新する。
   Future<void> _extractWithAi() async {
     if (_selectedImage == null) return;
 
@@ -301,6 +329,7 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     );
   }
 
+  /// 日付ピッカーを表示し、選択された請求日をフォームに設定する。
   Future<void> _selectDate() async {
     final initial = FirestoreService.parseFlexibleDate(_dateController.text) ??
         DateTime.now();
@@ -315,6 +344,7 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     }
   }
 
+  /// 入力内容を検証し、ウォーターマーク付き画像のアップロードと Firestore への保存・連携を行う。
   Future<void> _saveInvoice() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
@@ -465,6 +495,10 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     }
   }
 
+  /// 金額文字列を日本円のカンマ区切り表記へ整形する。
+  ///
+  /// - [rawPrice]: 整形対象の金額文字列。
+  /// 戻り値: `¥1,000` 形式の文字列。数値に変換できない場合は元の文字列または `'-'`。
   String _formatYen(String rawPrice) {
     final cleaned = rawPrice.replaceAll(RegExp(r'[^0-9\-]'), '');
     final numVal = int.tryParse(cleaned);
@@ -474,6 +508,10 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     return rawPrice.isNotEmpty ? rawPrice : '-';
   }
 
+  /// 請求書・領収書アップロード画面のウィジェットツリーを構築する。
+  ///
+  /// - [context]: ビルドコンテキスト。
+  /// 戻り値: 画面全体を表す [Widget]。
   @override
   Widget build(BuildContext context) {
     final busy = _isExtracting || _isSaving;
@@ -615,6 +653,10 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     );
   }
 
+  /// 画像選択・プレビュー・AI 読み取り操作のセクションを構築する。
+  ///
+  /// - [busy]: AI 抽出または保存処理の実行中かどうか。
+  /// 戻り値: 画像選択カードの [Widget]。
   Widget _buildImageSection(bool busy) {
     return Card(
       elevation: 2,
@@ -769,6 +811,10 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     );
   }
 
+  /// 請求書データの確認・編集フォームセクションを構築する。
+  ///
+  /// - [busy]: AI 抽出または保存処理の実行中かどうか。
+  /// 戻り値: フォーム入力カードの [Widget]。
   Widget _buildFormSection(bool busy) {
     return Card(
       elevation: 2,
@@ -944,6 +990,10 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     );
   }
 
+  /// 関連するトラック予約を選択して連携するセクションを構築する。
+  ///
+  /// - [busy]: AI 抽出または保存処理の実行中かどうか。
+  /// 戻り値: トラック予約連携カードの [Widget]。
   Widget _buildTruckLinkSection(bool busy) {
     final candidateIds = _candidates.map((c) => c.record.id).toSet();
     final otherOrders = _allTruckOrders
@@ -1070,6 +1120,14 @@ class _InvoiceUploaderPageState extends State<InvoiceUploaderPage> {
     );
   }
 
+  /// 連携候補となるトラック予約の選択肢タイルを構築する。
+  ///
+  /// - [record]: 表示対象のトラック予約レコード。
+  /// - [busy]: AI 抽出または保存処理の実行中かどうか。
+  /// - [badgeLabel]: 日付差や利用期間内を示すバッジ文言。
+  /// - [badgeColor]: バッジの背景色。
+  /// - [badgeTextColor]: バッジの文字色。
+  /// 戻り値: ラジオボタン付き選択肢タイルの [Widget]。
   Widget _buildTruckOptionTile({
     required OrderRecord record,
     required bool busy,

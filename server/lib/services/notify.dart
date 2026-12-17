@@ -2,6 +2,9 @@ import 'package:http/http.dart' as http;
 import 'package:truck_manager/services/asset_loader.dart';
 
 class GASNotifyService {
+  /// エラーメッセージを標準出力へログ出力し、GAS の Webhook URL へ GET リクエストで通知する。
+  ///
+  /// - [message]: 通知するエラーメッセージ本文。
   static Future<void> notifyErrorToGas(String message) async {
     print(message);
     try {

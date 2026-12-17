@@ -8,6 +8,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared/capsules.dart' as model;
 
+/// レスポンシブ表示テスト用の [OrderRecord] を生成する。
+///
+/// - [id]: ドキュメントID。
+/// - [objectName]: 行事名・案件名。
+/// - [date]: 対象日付文字列。
+/// - [price]: 金額文字列。
+/// - [state]: 注文ステータス。
+/// - [capsuleType]: カプセル種別（`'truck'` または `'invoice'`）。
+/// 戻り値: 指定された情報を持つテスト用 [OrderRecord]。
 OrderRecord _sampleRecord({
   required String id,
   required String objectName,
@@ -39,6 +48,10 @@ OrderRecord _sampleRecord({
   );
 }
 
+/// 基準日時をもとにテスト用の注文レコード一覧を構築する。
+///
+/// - [now]: 当日および先月の日付算出に用いる基準日時。
+/// 戻り値: テスト用 [OrderRecord] のリスト。
 List<OrderRecord> _buildTestOrders(DateTime now) {
   String fmt(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
@@ -74,6 +87,10 @@ List<OrderRecord> _buildTestOrders(DateTime now) {
   ];
 }
 
+/// テスト対象ウィジェットをテスト用 [GoRouter] 付き [MaterialApp] でラップする。
+///
+/// - [home]: ルートパス `'/'` に表示するウィジェット。
+/// 戻り値: ルーティング設定済みの [MaterialApp] ウィジェット。
 Widget _wrapWithRouter(Widget home) {
   final router = GoRouter(
     routes: [
@@ -120,6 +137,7 @@ Widget _wrapWithRouter(Widget home) {
   return MaterialApp.router(routerConfig: router);
 }
 
+/// カレンダー画面およびイベント別請求画面のレスポンシブウィジェットテストを実行する。
 void main() {
   testWidgets('CalendarPage renders cleanly on mobile (375x667) without overflow',
       (tester) async {
