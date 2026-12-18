@@ -64,7 +64,7 @@ jobs:
         working-directory: dart
         run: flutter test
 
-build-server:
+  build-server:
     name: Build Server Binaries
     needs: [test-server, test-web]
     if: >-
