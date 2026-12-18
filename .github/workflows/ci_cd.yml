@@ -187,20 +187,20 @@ jobs:
       - name: Install Firebase CLI
         run: npm install -g firebase-tools
 
-- id: auth
-    name: Authenticate to Google Cloud
-    uses: google-github-actions/auth@v2
-    with:
-      workload_identity_provider: ${{ secrets.WORKLOADID }}
-      service_account: ${{ secrets.SERVICEACOUNT }}
-      token_format: 'access_token'
-      access_token_lifetime: '3600s'
+      - id: auth
+        name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.WORKLOADID }}
+          service_account: ${{ secrets.SERVICEACOUNT }}
+          token_format: 'access_token'
+          access_token_lifetime: '3600s'
 
-  - name: Deploy to Firebase Hosting (cuwo-order-manager)
-    working-directory: dart
-    env:
-      GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
-    run: firebase deploy --only hosting:cuwo-order-manager --non-interactive --token "${GOOGLE_OAUTH_ACCESS_TOKEN}"
+      - name: Deploy to Firebase Hosting (cuwo-order-manager)
+        working-directory: dart
+        env:
+          GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: firebase deploy --only hosting:cuwo-order-manager --non-interactive --token "${GOOGLE_OAUTH_ACCESS_TOKEN}"
 
   auto-pr-upstream:
     name: Auto PR to koumuten/truckmanager
