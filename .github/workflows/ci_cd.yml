@@ -71,6 +71,8 @@ jobs:
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -90,9 +92,7 @@ jobs:
         working-directory: server
         run: |
           mkdir -p build
-          dart compile exe lib/app.dart -o build/truck_manager_server
           dart compile exe bin/notify_rentacar.dart -o build/notify_rentacar
-          dart compile exe bin/reconnect_drive_pdfs.dart -o build/reconnect_drive_pdfs
 
       - name: Upload server build artifacts
         uses: actions/upload-artifact@v4
@@ -100,6 +100,21 @@ jobs:
           name: server-binaries
           path: server/build/
           retention-days: 14
+
+      - name: Publish binary to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: "server-latest"
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" server/build/notify_rentacar --clobber
+          else
+            gh release create "${TAG_NAME}" server/build/notify_rentacar \
+              --title "TruckManager Server (latest)" \
+              --notes "Automated build from commit ${GITHUB_SHA}" \
+              --latest
+          fi
 
   build-web:
     name: Build Flutter Web
